@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/types"
@@ -42,13 +43,17 @@ func (d *Driver) ResizeBalloon(
 }
 
 func (d *Driver) resizeBalloon(ctx context.Context, socket string, size int64) error {
+	return d.resizeBalloonWithClient(ctx, socket, nil, size)
+}
+
+func (d *Driver) resizeBalloonWithClient(ctx context.Context, socket string, client *http.Client, size int64) error {
 	payload, err := json.Marshal(struct {
 		Size int64 `json:"desired_balloon"`
 	}{Size: size})
 	if err != nil {
 		return err
 	}
-	return d.snapshotAction(ctx, socket, "vm.resize", payload, d.startupTimeout)
+	return d.snapshotActionWithClient(ctx, socket, client, "vm.resize", payload, d.startupTimeout)
 }
 
 // balloonStatus projects an existing info response without another API request.

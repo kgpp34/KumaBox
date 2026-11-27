@@ -10,17 +10,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CloneFile creates an independent file. Filesystems with reflink support
-// share unchanged extents; all other filesystems fall back to a sparse copy.
-// The destination must not exist, and a failed reflink leaves no partial file.
+// CloneFile creates an independent durable file. Filesystems with reflink
+// support share unchanged extents; all other filesystems fall back to a sparse
+// copy. The destination must not exist, and a failed reflink leaves no partial file.
 func CloneFile(destination, source string) error {
-	if err := reflinkFile(destination, source); err == nil {
+	if err := reflinkFile(destination, source, true); err == nil {
 		return nil
 	}
 	return CopySparse(destination, source)
 }
 
-func reflinkFile(destination, source string) (returnErr error) {
+// CloneFileNoSync creates an independent file without forcing an fsync on the
+// target. Use it only for ephemeral, reconstructable runtime staging files.
+func CloneFileNoSync(destination, source string) error {
+	if err := reflinkFile(destination, source, false); err == nil {
+		return nil
+	}
+	return CopySparseNoSync(destination, source)
+}
+
+func reflinkFile(destination, source string, syncFile bool) (returnErr error) {
 	input, err := os.Open(source) //nolint:gosec // caller supplies a managed artifact path
 	if err != nil {
 		return err
@@ -42,6 +51,9 @@ func reflinkFile(destination, source string) (returnErr error) {
 	}()
 	if err := unix.IoctlFileClone(int(output.Fd()), int(input.Fd())); err != nil {
 		return fmt.Errorf("reflink source: %w", err)
+	}
+	if !syncFile {
+		return nil
 	}
 	return output.Sync()
 }

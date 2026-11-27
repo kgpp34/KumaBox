@@ -11,7 +11,16 @@ import (
 
 // CopySparse provides a portable development-host fallback. Production Linux
 // builds use extent-aware copying to preserve holes.
-func CopySparse(destination, source string) (returnErr error) {
+func CopySparse(destination, source string) error {
+	return copySparse(destination, source, true)
+}
+
+// CopySparseNoSync copies a file without syncing the destination on non-Linux hosts.
+func CopySparseNoSync(destination, source string) error {
+	return copySparse(destination, source, false)
+}
+
+func copySparse(destination, source string, syncFile bool) (returnErr error) {
 	input, err := os.Open(source) //nolint:gosec // callers supply validated managed paths
 	if err != nil {
 		return fmt.Errorf("open sparse source: %w", err)
@@ -24,6 +33,9 @@ func CopySparse(destination, source string) (returnErr error) {
 	defer func() { returnErr = errors.Join(returnErr, output.Close()) }()
 	if _, err := io.Copy(output, input); err != nil {
 		return err
+	}
+	if !syncFile {
+		return nil
 	}
 	return output.Sync()
 }

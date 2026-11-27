@@ -14,7 +14,16 @@ import (
 
 // CopySparse copies data extents while preserving holes and the source's
 // logical size. The destination must not already exist.
-func CopySparse(destination, source string) (returnErr error) {
+func CopySparse(destination, source string) error {
+	return copySparse(destination, source, true)
+}
+
+// CopySparseNoSync copies sparse extents without syncing the destination file.
+func CopySparseNoSync(destination, source string) error {
+	return copySparse(destination, source, false)
+}
+
+func copySparse(destination, source string, syncFile bool) (returnErr error) {
 	input, err := os.Open(source) //nolint:gosec // callers supply validated managed paths
 	if err != nil {
 		return fmt.Errorf("open sparse source: %w", err)
@@ -38,7 +47,7 @@ func CopySparse(destination, source string) (returnErr error) {
 			break
 		}
 		if errors.Is(err, syscall.EINVAL) {
-			return copyDense(output, input)
+			return copyDense(output, input, syncFile)
 		}
 		if err != nil {
 			return fmt.Errorf("seek sparse data: %w", err)
@@ -58,10 +67,13 @@ func CopySparse(destination, source string) (returnErr error) {
 		}
 		offset = hole
 	}
+	if !syncFile {
+		return nil
+	}
 	return output.Sync()
 }
 
-func copyDense(destination, source *os.File) error {
+func copyDense(destination, source *os.File, syncFile bool) error {
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -70,6 +82,9 @@ func copyDense(destination, source *os.File) error {
 	}
 	if _, err := io.Copy(destination, source); err != nil {
 		return err
+	}
+	if !syncFile {
+		return nil
 	}
 	return destination.Sync()
 }

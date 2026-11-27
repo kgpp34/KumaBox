@@ -105,7 +105,7 @@ func TestRestoreNeverResumesBeforeRuntimeLimit(t *testing.T) {
 				return nil
 			}}
 			driver := &Driver{scopes: scopes, startupTimeout: time.Second}
-			err = driver.loadAndResume(ctx, plan, socket, memoryModeOnDemand, func(context.Context, string) error {
+			err = driver.loadAndResume(ctx, plan, socket, memoryModeOnDemand, func(context.Context, *http.Client) error {
 				events <- "devices"
 				if test.fail == "cancel" {
 					cancel()
@@ -148,5 +148,19 @@ func TestValidateRestoreRequiresCompleteNativeSnapshot(t *testing.T) {
 	}
 	if err := (*Driver)(nil).ValidateRestore(t.Context(), directory, types.MemoryRestoreCopy); err == nil {
 		t.Fatal("ValidateRestore accepted native state without memory")
+	}
+}
+
+func TestWaitAPISocketReturnsImmediatelyWhenProcessExits(t *testing.T) {
+	exited := make(chan error, 1)
+	exited <- errors.New("exit status 1")
+	driver := &Driver{startupTimeout: 5 * time.Second}
+	start := time.Now()
+	err := driver.waitAPISocket(t.Context(), vmm.Process{APISocket: filepath.Join(t.TempDir(), "missing.sock")}, exited)
+	if err == nil {
+		t.Fatal("waitAPISocket succeeded after child exit")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("waitAPISocket waited %s after child exit", time.Since(start))
 	}
 }

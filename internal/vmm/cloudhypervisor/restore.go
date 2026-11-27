@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,7 +74,7 @@ func (d *Driver) Restore(ctx context.Context, plan vmm.RestorePlan) (result vmm.
 
 // restore owns the shared process lifecycle. Clone supplies a paused-state
 // device swap; ordinary restore resumes the snapshot without changing devices.
-func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume func(context.Context, string) error) (result vmm.Process, returnErr error) {
+func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume func(context.Context, *http.Client) error) (result vmm.Process, returnErr error) {
 	if err := plan.Validate(); err != nil {
 		return vmm.Process{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
@@ -135,41 +136,49 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err := d.paths.WriteProcess(result); err != nil {
 		return result, fmt.Errorf("persist restore process identity: %w", err)
 	}
-	go func() { _ = command.Wait() }()
-	if err := d.waitAPISocket(ctx, result); err != nil {
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	if err := d.waitAPISocket(ctx, result, exited); err != nil {
 		return result, err
 	}
 	if err := d.loadAndResume(ctx, plan, apiSocket, memoryMode, beforeResume); err != nil {
-		return result, err
+		return result, withProcessExit(err, exited)
 	}
 	if err := d.WaitReady(ctx, result); err != nil {
-		return result, err
+		return result, withProcessExit(err, exited)
 	}
 	return result, nil
 }
 
-// loadAndResume keeps the guest paused through memory load and device changes.
+// loadAndResume keeps the guest paused through memory load and device changes,
+// reusing one keep-alive Unix HTTP client across the control sequence.
 // The runtime CPU ceiling is mandatory before the first resumed instruction.
 //
 //	load memory -> rebind devices -> apply CPU limit -> resume
 //	                any failure leaves the VM paused for launch cleanup
-func (d *Driver) loadAndResume(ctx context.Context, plan vmm.RestorePlan, apiSocket, memoryMode string, beforeResume func(context.Context, string) error) error {
+func (d *Driver) loadAndResume(ctx context.Context, plan vmm.RestorePlan, apiSocket, memoryMode string, beforeResume func(context.Context, *http.Client) error) error {
 	payload, err := restorePayload(plan.SnapshotDir, memoryMode)
 	if err != nil {
 		return err
 	}
-	if err := d.snapshotAction(ctx, apiSocket, "vm.restore", payload, snapshotTimeout); err != nil {
+	client, closeClient, err := unixAPIClient(apiSocket)
+	if err != nil {
+		return fmt.Errorf("connect cloud-hypervisor restore socket: %w", err)
+	}
+	defer closeClient()
+	client.Timeout = 0
+	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.restore", payload, snapshotTimeout); err != nil {
 		return fmt.Errorf("restore cloud-hypervisor state: %w", err)
 	}
 	if beforeResume != nil {
-		if err := beforeResume(ctx, apiSocket); err != nil {
+		if err := beforeResume(ctx, client); err != nil {
 			return fmt.Errorf("replace restored devices: %w", err)
 		}
 	}
 	if err := d.scopes.ApplyLimit(ctx, plan.SandboxID, plan.CPUs, plan.CPUPolicy); err != nil {
 		return fmt.Errorf("apply restored CPU limit: %w", err)
 	}
-	if err := d.snapshotAction(ctx, apiSocket, "vm.resume", nil, d.startupTimeout); err != nil {
+	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.resume", nil, d.startupTimeout); err != nil {
 		return fmt.Errorf("resume restored cloud-hypervisor: %w", err)
 	}
 	return nil
@@ -183,7 +192,7 @@ func restorePayload(directory, memoryMode string) ([]byte, error) {
 	return json.Marshal(request)
 }
 
-func (d *Driver) waitAPISocket(ctx context.Context, process vmm.Process) error {
+func (d *Driver) waitAPISocket(ctx context.Context, process vmm.Process, exited <-chan error) error {
 	deadline := time.NewTimer(d.startupTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(probeInterval)
@@ -194,16 +203,32 @@ func (d *Driver) waitAPISocket(ctx context.Context, process vmm.Process) error {
 			_ = connection.Close()
 			return nil
 		}
-		located, exists, locateErr := d.Locate(ctx, process.SandboxID, process.Generation)
-		if locateErr != nil && !errors.Is(locateErr, errProcessIdentityPending) {
-			return locateErr
-		}
-		if (locateErr == nil && !exists) || located.PID != process.PID || located.StartTicks != process.StartTicks {
-			return errors.New("cloud-hypervisor restore process exited before its API socket became ready")
+		if exited != nil {
+			select {
+			case exitErr := <-exited:
+				if exitErr == nil {
+					return errors.New("cloud-hypervisor restore process exited with status 0 before its API socket became ready")
+				}
+				return fmt.Errorf("cloud-hypervisor restore process exited before its API socket became ready: %w", exitErr)
+			default:
+			}
+		} else {
+			located, exists, locateErr := d.Locate(ctx, process.SandboxID, process.Generation)
+			if locateErr != nil && !errors.Is(locateErr, errProcessIdentityPending) {
+				return locateErr
+			}
+			if (locateErr == nil && !exists) || located.PID != process.PID || located.StartTicks != process.StartTicks {
+				return errors.New("cloud-hypervisor restore process exited before its API socket became ready")
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case exitErr := <-exited:
+			if exitErr == nil {
+				return errors.New("cloud-hypervisor restore process exited with status 0 before its API socket became ready")
+			}
+			return fmt.Errorf("cloud-hypervisor restore process exited before its API socket became ready: %w", exitErr)
 		case <-deadline.C:
 			return errors.New("timed out waiting for cloud-hypervisor restore API socket")
 		case <-ticker.C:

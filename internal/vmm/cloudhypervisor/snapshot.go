@@ -181,6 +181,10 @@ func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error
 }
 
 func (d *Driver) snapshotAction(ctx context.Context, socket, endpoint string, payload []byte, timeout time.Duration) error {
+	return d.snapshotActionWithClient(ctx, socket, nil, endpoint, payload, timeout)
+}
+
+func (d *Driver) snapshotActionWithClient(ctx context.Context, socket string, client *http.Client, endpoint string, payload []byte, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	release, err := d.acquireAPI(ctx, socket)
@@ -188,7 +192,7 @@ func (d *Driver) snapshotAction(ctx context.Context, socket, endpoint string, pa
 		return err
 	}
 	defer release()
-	return sendAction(ctx, socket, endpoint, payload, timeout)
+	return sendActionWithClient(ctx, client, socket, endpoint, payload, timeout)
 }
 
 // captureAction honors cancellation while queued, then waits for the submitted
@@ -211,12 +215,20 @@ func (d *Driver) captureAction(ctx context.Context, socket, endpoint string, pay
 
 // sendAction performs one already serialized control operation.
 func sendAction(ctx context.Context, socket, endpoint string, payload []byte, timeout time.Duration) error {
-	client, closeClient, err := unixAPIClient(socket)
-	if err != nil {
-		return err
+	return sendActionWithClient(ctx, nil, socket, endpoint, payload, timeout)
+}
+
+func sendActionWithClient(ctx context.Context, client *http.Client, socket, endpoint string, payload []byte, timeout time.Duration) error {
+	if client == nil {
+		var closeClient func()
+		var err error
+		client, closeClient, err = unixAPIClient(socket)
+		if err != nil {
+			return err
+		}
+		defer closeClient()
+		client.Timeout = timeout
 	}
-	defer closeClient()
-	client.Timeout = timeout
 	request, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://localhost/api/v1/"+endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err

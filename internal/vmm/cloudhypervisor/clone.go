@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,23 +55,23 @@ func (d *Driver) Clone(ctx context.Context, plan vmm.ClonePlan) (vmm.Process, er
 	if err != nil {
 		return vmm.Process{}, err
 	}
-	devices, err := patchCloneConfig(filepath.Join(privateDir, "config.json"), plan, vsockSocket)
+	devices, err := patchCloneConfigFile(filepath.Join(plan.SnapshotDir, "config.json"), filepath.Join(privateDir, "config.json"), plan, vsockSocket)
 	if err != nil {
 		return vmm.Process{}, err
 	}
 	plan.SnapshotDir = privateDir
-	return d.restore(ctx, plan.RestorePlan, func(ctx context.Context, _ string) error {
+	return d.restore(ctx, plan.RestorePlan, func(ctx context.Context, client *http.Client) error {
 		if devices.nets != nil {
-			if err := d.swapCloneNets(ctx, apiSocket, plan.SandboxID, devices.nets, plan.Network.Interfaces); err != nil {
+			if err := d.swapCloneNets(ctx, apiSocket, client, plan.SandboxID, devices.nets, plan.Network.Interfaces); err != nil {
 				return err
 			}
 		}
 		if devices.balloonTarget != nil {
-			if err := d.resizeBalloon(ctx, apiSocket, *devices.balloonTarget); err != nil {
+			if err := d.resizeBalloonWithClient(ctx, apiSocket, client, *devices.balloonTarget); err != nil {
 				return fmt.Errorf("reset clone balloon: %w", err)
 			}
 		}
-		return d.addCloneDataDisks(ctx, apiSocket, plan.NewDataDisks, plan.CPUs)
+		return d.addCloneDataDisks(ctx, apiSocket, client, plan.NewDataDisks, plan.CPUs)
 	})
 }
 
@@ -87,13 +88,13 @@ func cloneNICID(id types.SandboxID, index int) string {
 	return "kumabox-net-" + compact + "-" + fmt.Sprint(index)
 }
 
-func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, disks []vmm.Disk, cpus uint32) error {
+func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *http.Client, disks []vmm.Disk, cpus uint32) error {
 	for _, disk := range disks {
 		payload, err := cloneDataDiskPayload(disk, cpus)
 		if err != nil {
 			return err
 		}
-		if err := d.snapshotAction(ctx, socket, "vm.add-disk", payload, d.startupTimeout); err != nil {
+		if err := d.snapshotActionWithClient(ctx, socket, client, "vm.add-disk", payload, d.startupTimeout); err != nil {
 			return fmt.Errorf("add clone data disk %q: %w", disk.Serial, err)
 		}
 	}
@@ -110,14 +111,16 @@ func cloneDataDiskPayload(disk vmm.Disk, cpus uint32) ([]byte, error) {
 }
 
 // copyNativeState shares immutable memory files by hard link when possible.
-// Other files are copied; writable disks already live at sandbox-owned paths.
+// config.json is written directly by patchCloneConfigFile, and writable disks
+// already live at sandbox-owned paths. Remaining runtime state files are
+// ephemeral and copied without an unnecessary fsync.
 func copyNativeState(source, destination string) error {
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == "cow.raw" || strings.HasPrefix(entry.Name(), "data-") && strings.HasSuffix(entry.Name(), ".raw") {
+		if entry.Name() == "config.json" || entry.Name() == "cow.raw" || strings.HasPrefix(entry.Name(), "data-") && strings.HasSuffix(entry.Name(), ".raw") {
 			continue
 		}
 		info, err := entry.Info()
@@ -151,7 +154,7 @@ func cloneNativeFileWithLink(destination, source string, immutableMemory bool, l
 			return os.Symlink(source, destination)
 		}
 	}
-	return storage.CloneFile(destination, source)
+	return storage.CloneFileNoSync(destination, source)
 }
 
 type cloneNet struct {
@@ -164,11 +167,16 @@ type cloneDevices struct {
 	balloonTarget *int64
 }
 
-// patchCloneConfig preserves unknown Cloud Hypervisor fields while replacing
-// only source-owned paths. NICs first attach to clone-unique temporary TAPs;
-// after vm.restore they are replaced with the newly allocated real NICs.
+// patchCloneConfig updates one private config.json file in place.
 func patchCloneConfig(path string, plan vmm.ClonePlan, vsockSocket string) (*cloneDevices, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // private managed clone state
+	return patchCloneConfigFile(path, path, plan, vsockSocket)
+}
+
+// patchCloneConfigFile reads the immutable source config.json, rebinds only
+// source-owned paths while preserving unknown Cloud Hypervisor fields, and
+// writes the private clone config directly to destination.
+func patchCloneConfigFile(source, destination string, plan vmm.ClonePlan, vsockSocket string) (*cloneDevices, error) {
+	raw, err := os.ReadFile(source) //nolint:gosec // managed snapshot config path
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +310,7 @@ func patchCloneConfig(path string, plan vmm.ClonePlan, vsockSocket string) (*clo
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, patched, 0o600); err != nil { //nolint:gosec // private managed clone state
+	if err := os.WriteFile(destination, patched, 0o600); err != nil { //nolint:gosec // private managed clone state
 		return nil, err
 	}
 	return &cloneDevices{nets: oldNets, balloonTarget: balloonTarget}, nil
@@ -329,13 +337,13 @@ func preserveCloneNICs(setup types.NetworkSetup, captured []map[string]json.RawM
 
 // swapCloneNets runs while the VM is paused, before guest memory can send
 // traffic with the source MAC or IP. A failed swap aborts the new VMM.
-func (d *Driver) swapCloneNets(ctx context.Context, socket string, sandboxID types.SandboxID, old []cloneNet, fresh []types.NetworkInterface) error {
+func (d *Driver) swapCloneNets(ctx context.Context, socket string, client *http.Client, sandboxID types.SandboxID, old []cloneNet, fresh []types.NetworkInterface) error {
 	for _, device := range old {
 		payload, err := json.Marshal(map[string]string{"id": device.ID})
 		if err != nil {
 			return err
 		}
-		if err := d.snapshotAction(ctx, socket, "vm.remove-device", payload, d.startupTimeout); err != nil {
+		if err := d.snapshotActionWithClient(ctx, socket, client, "vm.remove-device", payload, d.startupTimeout); err != nil {
 			return fmt.Errorf("remove source NIC %s: %w", device.ID, err)
 		}
 	}
@@ -348,7 +356,7 @@ func (d *Driver) swapCloneNets(ctx context.Context, socket string, sandboxID typ
 		if err != nil {
 			return err
 		}
-		if err := d.snapshotAction(ctx, socket, "vm.add-net", payload, d.startupTimeout); err != nil {
+		if err := d.snapshotActionWithClient(ctx, socket, client, "vm.add-net", payload, d.startupTimeout); err != nil {
 			return fmt.Errorf("add clone NIC %d: %w", device.Index, err)
 		}
 	}
