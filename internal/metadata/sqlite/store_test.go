@@ -427,3 +427,43 @@ func TestStorePreservesCancellationAfterAutomaticRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStoreRelaxedWriterAndPragmas(t *testing.T) {
+	collection := metadata.Collection("records")
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "meta.db"), []metadata.Collection{collection}, DefaultOptions())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	var durableSync, relaxedSync, cacheSize int
+	if err := store.writer.QueryRowContext(t.Context(), "PRAGMA synchronous").Scan(&durableSync); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writerRelaxed.QueryRowContext(t.Context(), "PRAGMA synchronous").Scan(&relaxedSync); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.readers.QueryRowContext(t.Context(), "PRAGMA cache_size").Scan(&cacheSize); err != nil {
+		t.Fatal(err)
+	}
+	if durableSync != 2 || relaxedSync != 1 || cacheSize != sqliteCacheKB {
+		t.Fatalf("pragmas = durable:%d relaxed:%d cache:%d", durableSync, relaxedSync, cacheSize)
+	}
+	if err := store.UpdateRelaxed(t.Context(), func(writer metadata.Writer) error {
+		return writer.Put(t.Context(), collection, "usage", []byte("ok"))
+	}); err != nil {
+		t.Fatalf("UpdateRelaxed: %v", err)
+	}
+	if err := store.View(t.Context(), func(reader metadata.Reader) error {
+		value, ok, err := reader.Get(t.Context(), collection, "usage")
+		if err != nil || !ok || string(value) != "ok" {
+			t.Fatalf("Get usage = %q, %v, %v", value, ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("View: %v", err)
+	}
+}

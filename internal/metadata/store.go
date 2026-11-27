@@ -21,6 +21,13 @@ type Store interface {
 	Close() error
 }
 
+// RelaxedUpdater is an optional Store capability for advisory updates that may
+// lose the most recent commit on a host power failure without violating
+// resource ownership invariants (such as snapshot usage timestamps).
+type RelaxedUpdater interface {
+	UpdateRelaxed(context.Context, func(Writer) error) error
+}
+
 // Reader reads detached records from a consistent snapshot.
 type Reader interface {
 	// Get returns caller-owned bytes and an existence flag; absence is not an error.

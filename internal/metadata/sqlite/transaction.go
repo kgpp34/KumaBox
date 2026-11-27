@@ -9,11 +9,58 @@ import (
 	"github.com/kumabox/kumabox/internal/metadata"
 )
 
+const (
+	sqlGetRecord    = "SELECT data FROM records WHERE collection = ? AND id = ?"
+	sqlScanRecords  = "SELECT id, data FROM records WHERE collection = ? ORDER BY id"
+	sqlPutRecord    = "INSERT INTO records(collection,id,data) VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET data=excluded.data"
+	sqlDeleteRecord = "DELETE FROM records WHERE collection = ? AND id = ?"
+)
+
+type stmtSet struct {
+	get  *sql.Stmt
+	scan *sql.Stmt
+	put  *sql.Stmt
+	del  *sql.Stmt
+}
+
+func prepareStmts(ctx context.Context, db *sql.DB, writable bool) (stmtSet, error) {
+	var set stmtSet
+	var err error
+	if set.get, err = db.PrepareContext(ctx, sqlGetRecord); err != nil {
+		return stmtSet{}, errors.Join(mapError(err), set.close())
+	}
+	if set.scan, err = db.PrepareContext(ctx, sqlScanRecords); err != nil {
+		return stmtSet{}, errors.Join(mapError(err), set.close())
+	}
+	if writable {
+		if set.put, err = db.PrepareContext(ctx, sqlPutRecord); err != nil {
+			return stmtSet{}, errors.Join(mapError(err), set.close())
+		}
+		if set.del, err = db.PrepareContext(ctx, sqlDeleteRecord); err != nil {
+			return stmtSet{}, errors.Join(mapError(err), set.close())
+		}
+	}
+	return set, nil
+}
+
+func (s *stmtSet) close() error {
+	var errs []error
+	for _, stmt := range []*sql.Stmt{s.get, s.scan, s.put, s.del} {
+		if stmt != nil {
+			errs = append(errs, stmt.Close())
+		}
+	}
+	*s = stmtSet{}
+	return errors.Join(errs...)
+}
+
 // transaction restricts a callback-scoped SQL transaction to declared collections.
 // Handles must not escape the Store callback or be used concurrently.
 type transaction struct {
 	// tx owns the snapshot and is committed or rolled back by Store.
 	tx *sql.Tx
+	// stmts references the handle's precompiled SQL statements.
+	stmts *stmtSet
 	// allowed references the store's immutable collection allowlist.
 	allowed map[metadata.Collection]struct{}
 	// writable denies mutations even if the driver does not enforce read-only mode.
@@ -26,7 +73,7 @@ func (t *transaction) Get(ctx context.Context, collection metadata.Collection, i
 		return nil, false, err
 	}
 	var data []byte
-	err := t.tx.QueryRowContext(ctx, "SELECT data FROM records WHERE collection = ? AND id = ?", collection.String(), id).Scan(&data)
+	err := t.tx.StmtContext(ctx, t.stmts.get).QueryRowContext(ctx, collection.String(), id).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -41,7 +88,7 @@ func (t *transaction) Scan(ctx context.Context, collection metadata.Collection, 
 	if err := t.check(collection); err != nil {
 		return err
 	}
-	rows, err := t.tx.QueryContext(ctx, "SELECT id, data FROM records WHERE collection = ? ORDER BY id", collection.String())
+	rows, err := t.tx.StmtContext(ctx, t.stmts.scan).QueryContext(ctx, collection.String())
 	if err != nil {
 		return mapError(err)
 	}
@@ -67,7 +114,7 @@ func (t *transaction) Put(ctx context.Context, collection metadata.Collection, i
 	if err := t.check(collection); err != nil {
 		return err
 	}
-	_, err := t.tx.ExecContext(ctx, "INSERT INTO records(collection,id,data) VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET data=excluded.data", collection.String(), id, append([]byte(nil), data...))
+	_, err := t.tx.StmtContext(ctx, t.stmts.put).ExecContext(ctx, collection.String(), id, append([]byte(nil), data...))
 	return mapError(err)
 }
 
@@ -79,7 +126,7 @@ func (t *transaction) Delete(ctx context.Context, collection metadata.Collection
 	if err := t.check(collection); err != nil {
 		return err
 	}
-	_, err := t.tx.ExecContext(ctx, "DELETE FROM records WHERE collection = ? AND id = ?", collection.String(), id)
+	_, err := t.tx.StmtContext(ctx, t.stmts.del).ExecContext(ctx, collection.String(), id)
 	return mapError(err)
 }
 

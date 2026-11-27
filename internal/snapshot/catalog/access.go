@@ -154,7 +154,11 @@ func (s *Store) FlushAccesses(ctx context.Context) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	err := s.store.Update(ctx, func(writer metadata.Writer) error {
+	update := s.store.Update
+	if relaxed, ok := s.store.(metadata.RelaxedUpdater); ok {
+		update = relaxed.UpdateRelaxed
+	}
+	err := update(ctx, func(writer metadata.Writer) error {
 		for id, accessed := range batch {
 			raw, found, err := writer.Get(ctx, CollectionSnapshots, id.String())
 			if err != nil {
