@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,37 @@ func TestCloneGuestConnectDeadlineBoundsBlockedHandshake(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("handshake exhausted caller deadline instead of connection deadline: %v", ctx.Err())
+	}
+}
+
+func TestCloneSkipsRedundantRecoverNetwork(t *testing.T) {
+	service, sandboxService, steps := newTestSnapshotService(t)
+	sandboxService.dependencies.disks = &fakeCloneDisk{fakeDisk: fakeDisk{steps: steps}}
+	capture, err := service.Save(t.Context(), SaveSnapshotRequest{SandboxReference: "box", Name: "golden"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := service.paths.Dir(capture.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(directory, "cow.raw"), capture.Config.Storage); err != nil {
+		t.Fatal(err)
+	}
+	if provider, err := sandboxService.dependencies.networks.Provider(types.NetworkBackendEBPF); err == nil {
+		if fake, ok := provider.(*fakeNetwork); ok {
+			fake.recoverErr = errors.New("unexpected redundant recover")
+		}
+	}
+	*steps = nil
+	nics := 1
+	if _, err := service.CloneWithOptions(t.Context(), "golden", CloneOptions{Name: "clone-fast", NICs: &nics, SkipReseed: true}); err != nil {
+		t.Fatalf("CloneWithOptions error = %v", err)
+	}
+	if !slices.Contains(*steps, "network-add") {
+		t.Fatalf("expected network-add during clone, steps = %v", *steps)
+	}
+	if slices.Contains(*steps, "network-recover") {
+		t.Fatalf("unexpected redundant network-recover during fresh clone, steps = %v", *steps)
 	}
 }

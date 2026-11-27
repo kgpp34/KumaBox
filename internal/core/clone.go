@@ -186,9 +186,8 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	}
 	cleanupCreated = false
 	result = starting
-	if err := s.lifecycle.recoverNetwork(ctx, starting); err != nil {
-		return starting, s.lifecycle.failStart(ctx, backend, starting, "recover network", err, vmm.Process{})
-	}
+	// createFromSnapshot just provisioned and enabled this sandbox's network
+	// within the same operation; only subsequent Start/GC retries need Recover.
 	image, err := s.images.WithAvailable(ctx, capture.ImageDigest.String(), func(types.Image) error { return nil })
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "resolve image", err, vmm.Process{})
@@ -307,7 +306,10 @@ func (s *SnapshotService) ensureCloneImage(ctx context.Context, capture types.Sn
 	return nil
 }
 
-const guestAgentConnectRetryInterval = 25 * time.Millisecond
+const (
+	guestAgentConnectInitialRetry = 2 * time.Millisecond
+	guestAgentConnectMaxRetry     = 25 * time.Millisecond
+)
 
 // configureCloneGuest applies the new MAC/IP map over vsock, which remains
 // available even before the clone has a working guest network.
@@ -320,20 +322,22 @@ func (s *SnapshotService) configureCloneGuest(ctx context.Context, backend vmm.B
 	// cannot interrupt a stalled transport handshake.
 	connectCtx, cancel := context.WithTimeout(ctx, s.configuration.Network.GuestAgentTimeout)
 	defer cancel()
-	retry := time.NewTicker(guestAgentConnectRetryInterval)
-	defer retry.Stop()
+	delay := guestAgentConnectInitialRetry
 	for {
 		connection, err := backend.DialVsock(connectCtx, process, agent.Port)
 		if err == nil {
 			return configureGuestNetworkConnection(ctx, backend, process, connection, configuration)
 		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-connectCtx.Done():
+			timer.Stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return fmt.Errorf("guest agent unavailable after clone: %w", errors.Join(err, connectCtx.Err()))
-		case <-retry.C:
+		case <-timer.C:
+			delay = min(delay*2, guestAgentConnectMaxRetry)
 		}
 	}
 }

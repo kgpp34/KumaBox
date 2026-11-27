@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	reseedRetryInterval = 25 * time.Millisecond
-	reseedTimeout       = 8 * time.Second
+	reseedInitialRetryInterval = 2 * time.Millisecond
+	reseedMaxRetryInterval     = 25 * time.Millisecond
+	reseedTimeout              = 8 * time.Second
 )
 
 // Reseed refreshes a running guest's random pool through its host-only agent
@@ -52,6 +53,7 @@ func reseedProcess(ctx context.Context, backend vmm.Backend, process vmm.Process
 	retryCtx, cancel := context.WithTimeout(ctx, reseedTimeout)
 	defer cancel()
 	var dialErr error
+	delay := reseedInitialRetryInterval
 	for {
 		connection, err := backend.DialVsock(retryCtx, process, agent.Port)
 		if err == nil {
@@ -60,13 +62,16 @@ func reseedProcess(ctx context.Context, backend vmm.Backend, process vmm.Process
 			return errors.Join(err, closeErr)
 		}
 		dialErr = err
+		timer := time.NewTimer(delay)
 		select {
 		case <-retryCtx.Done():
+			timer.Stop()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return fmt.Errorf("connect guest agent: %w", errors.Join(dialErr, retryCtx.Err()))
-		case <-time.After(reseedRetryInterval):
+		case <-timer.C:
+			delay = min(delay*2, reseedMaxRetryInterval)
 		}
 	}
 }
