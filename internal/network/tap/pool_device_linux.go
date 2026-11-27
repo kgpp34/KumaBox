@@ -123,6 +123,10 @@ func (p *Provider) ensurePooledTAP(item lease, d *datapath) error {
 	if !owned || shape != entry.shape || epoch > item.Epoch {
 		return errors.New("pooled TAP ownership changed")
 	}
+	// Fresh pool claims already had their BPF endpoint deleted during
+	// prepare/clean, so only in-place recovery of an existing epoch needs
+	// an explicit disable before reinstalling neighbour and route entries.
+	disableFirst := epoch == item.Epoch
 	if epoch != item.Epoch {
 		if err := requireIdleQueues(link); err != nil {
 			return err
@@ -131,7 +135,7 @@ func (p *Provider) ensurePooledTAP(item lease, d *datapath) error {
 			return err
 		}
 	}
-	if err := p.publishEndpoint(item, link, d); err != nil {
+	if err := p.publishEndpoint(item, link, d, disableFirst); err != nil {
 		return err
 	}
 	p.taps.mu.Lock()

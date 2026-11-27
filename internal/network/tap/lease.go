@@ -202,7 +202,7 @@ func (p *Provider) reserveWith(ctx context.Context, id types.SandboxID, spec net
 		if err := os.Link(addressPath, indexPath); err != nil {
 			return lease{}, err
 		}
-		return item, syncDirectory(filepath.Dir(indexPath))
+		return item, nil
 	}
 	return lease{}, errors.New("eBPF host address pool is exhausted")
 }
@@ -255,7 +255,9 @@ func (p *Provider) retireAddress(item lease) (returnErr error) {
 	if err := stage.Close(); err != nil {
 		return err
 	}
-	if err := storage.Publish(stage.Name(), path); err != nil {
+	// Atomic VFS rename preserves cross-process and process-crash visibility
+	// without serializing concurrent retirements on shared directory fsync.
+	if err := os.Rename(stage.Name(), path); err != nil {
 		return err
 	}
 	p.forgetLease(item)
@@ -267,11 +269,7 @@ func (p *Provider) retireAddress(item lease) (returnErr error) {
 func (p *Provider) retireLease(item lease) error {
 	p.rememberLease(item)
 	path := p.indexPath(item.Sandbox, item.Interface.Index)
-	if err := os.Remove(path); err == nil {
-		if err := syncDirectory(filepath.Dir(path)); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return p.retireAddress(item)
@@ -347,7 +345,9 @@ func (p *Provider) readLease(path string) (lease, error) {
 
 // publishLease uses link rather than rename: two concurrent allocations must
 // never overwrite an existing address. The reservation is complete before it
-// becomes visible, and survives a crash before index publication.
+// becomes visible and survives process crashes without forcing per-allocation
+// fsync on the shared addresses directory (host reboots clear all kernel TAP,
+// BPF, and conntrack state and reconcile from durable SQLite metadata).
 func publishLease(path string, item lease) (returnErr error) {
 	stage, err := os.CreateTemp(filepath.Dir(path), ".lease-")
 	if err != nil {
@@ -357,21 +357,10 @@ func publishLease(path string, item lease) (returnErr error) {
 	if err := json.NewEncoder(stage).Encode(item); err != nil {
 		return errors.Join(err, stage.Close())
 	}
-	if err := errors.Join(stage.Sync(), stage.Close()); err != nil {
+	if err := stage.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(stage.Name(), path); err != nil {
-		return err
-	}
-	return syncDirectory(filepath.Dir(path))
-}
-
-func syncDirectory(path string) error {
-	directory, err := os.Open(path) //nolint:gosec // provider-owned directory
-	if err != nil {
-		return err
-	}
-	return errors.Join(directory.Sync(), directory.Close())
+	return os.Link(stage.Name(), path)
 }
 
 // scanLeases includes reservations whose sandbox index was never published.

@@ -166,7 +166,7 @@ func (p *Provider) ensureTAP(item lease, d *datapath) error {
 	if err := netlink.AddrReplace(link, address); err != nil {
 		return fmt.Errorf("install TAP gateway: %w", err)
 	}
-	return p.publishEndpoint(item, link, d)
+	return p.publishEndpoint(item, link, d, false)
 }
 
 // createTAP installs ownership before making the device persistent. Setup FDs
@@ -219,14 +219,16 @@ func createTAP(name, alias string, queues int) (netlink.Link, error) {
 	return netlink.LinkByName(name)
 }
 
-func (p *Provider) publishEndpoint(item lease, link netlink.Link, d *datapath) error {
-	value, err := p.endpoint(item.Interface, false)
+func (p *Provider) publishEndpoint(item lease, link netlink.Link, d *datapath, disableFirst bool) error {
+	value, err := p.endpoint(item.Interface, !disableFirst)
 	if err != nil {
 		return err
 	}
 	key := uint32(link.Attrs().Index) //nolint:gosec // kernel interface index
-	if err := d.endpoints.Update(key, value, ebpf.UpdateAny); err != nil {
-		return err
+	if disableFirst {
+		if err := d.endpoints.Update(key, value, ebpf.UpdateAny); err != nil {
+			return err
+		}
 	}
 
 	if err := netlink.NeighSet(&netlink.Neigh{

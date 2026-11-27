@@ -220,6 +220,14 @@ func (p *Provider) ensurePoolMarker() error {
 	return syncDirectory(p.options.StateDir)
 }
 
+func syncDirectory(path string) error {
+	directory, err := os.Open(path) //nolint:gosec // provider-owned directory
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
+}
+
 func (p *Provider) runPool(ctx context.Context) {
 	defer close(p.taps.done)
 	ticker := time.NewTicker(time.Second)

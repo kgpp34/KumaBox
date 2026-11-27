@@ -153,27 +153,23 @@ func (p *Provider) Recover(ctx context.Context, id types.SandboxID, networkName 
 }
 
 // Delete removes every TAP named for this sandbox and releases its leases.
+// Looking up each deterministic slot by name avoids O(N) LinkList scans at high density.
 func (p *Provider) Delete(_ context.Context, id types.SandboxID) error {
-	owned := make(map[string]struct{}, types.MaxSandboxNICs)
+	var failures []error
 	for index := range types.MaxSandboxNICs {
 		name, err := network.TAPName(p.prefix, id, index)
 		if err != nil {
 			return err
 		}
-		owned[name] = struct{}{}
-	}
-	var failures []error
-	links, err := netlink.LinkList()
-	if err != nil {
-		failures = append(failures, fmt.Errorf("list host links: %w", err))
-	} else {
-		for _, link := range links {
-			if _, ok := owned[link.Attrs().Name]; !ok {
-				continue
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			if !linkMissing(err) {
+				failures = append(failures, fmt.Errorf("find TAP %s: %w", name, err))
 			}
-			if err := netlink.LinkDel(link); err != nil && !linkMissing(err) {
-				failures = append(failures, fmt.Errorf("delete TAP %s: %w", link.Attrs().Name, err))
-			}
+			continue
+		}
+		if err := netlink.LinkDel(link); err != nil && !linkMissing(err) {
+			failures = append(failures, fmt.Errorf("delete TAP %s: %w", name, err))
 		}
 	}
 	if err := p.releaseLeases(id); err != nil {
@@ -189,13 +185,15 @@ func (p *Provider) Delete(_ context.Context, id types.SandboxID) error {
 // left by an interrupted resize.
 func (p *Provider) Allocated(_ context.Context, id types.SandboxID) ([]int, error) {
 	allocated := make(map[int]struct{}, types.MaxSandboxNICs)
-	links, err := netlink.LinkList()
-	if err != nil {
-		return nil, fmt.Errorf("list host links: %w", err)
-	}
-	for _, link := range links {
-		if index, ok := p.indexForTAP(id, link.Attrs().Name); ok {
+	for index := range types.MaxSandboxNICs {
+		name, err := network.TAPName(p.prefix, id, index)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := netlink.LinkByName(name); err == nil {
 			allocated[index] = struct{}{}
+		} else if !linkMissing(err) {
+			return nil, fmt.Errorf("find TAP %s: %w", name, err)
 		}
 	}
 	entries, err := os.ReadDir(p.leaseDir)
