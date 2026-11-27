@@ -4,11 +4,10 @@ import "testing"
 
 func TestNetworkSetupValidatesDurableHandoff(t *testing.T) {
 	setup := NetworkSetup{
-		Backend:   NetworkBackendCNI,
-		Namespace: "/var/run/netns/kb-sandbox",
+		Backend: NetworkBackendBridge,
 		Interfaces: []NetworkInterface{{
-			Index: 0, Name: "eth0", TAP: "tap12345678-0", MAC: "02:00:00:00:00:01",
-			Queues: 4, QueueSize: 512, Network: "bridge",
+			Index: 0, Name: "eth0", TAP: "bt12345678-0", MAC: "02:00:00:00:00:01",
+			Queues: 4, QueueSize: 512, Network: "br0",
 			IPv4: &IPv4Config{Address: "10.42.0.7", Gateway: "10.42.0.1", Prefix: 24},
 		}},
 	}
@@ -32,11 +31,10 @@ func TestNetworkSetupZeroValueDisablesNetworking(t *testing.T) {
 
 func TestNetworkSetupRejectsNonContiguousInterfaceIndices(t *testing.T) {
 	setup := NetworkSetup{
-		Backend:   NetworkBackendCNI,
-		Namespace: "/var/run/netns/kb-sandbox",
+		Backend: NetworkBackendBridge,
 		Interfaces: []NetworkInterface{{
-			Index: 1, Name: "eth1", TAP: "tap12345678-1", MAC: "02:00:00:00:00:02",
-			Queues: 2, QueueSize: 512, Network: "bridge",
+			Index: 1, Name: "eth1", TAP: "bt12345678-1", MAC: "02:00:00:00:00:02",
+			Queues: 2, QueueSize: 512, Network: "br0",
 		}},
 	}
 	if err := setup.Validate(); err == nil {

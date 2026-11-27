@@ -208,7 +208,7 @@ type fakeNetwork struct {
 	specs      []network.AddSpec
 }
 
-func (*fakeNetwork) Type() types.NetworkBackend { return types.NetworkBackendCNI }
+func (*fakeNetwork) Type() types.NetworkBackend { return types.NetworkBackendEBPF }
 
 func (f *fakeNetwork) Prepare(context.Context, types.SandboxID) (string, error) {
 	*f.steps = append(*f.steps, "network-prepare")
@@ -225,7 +225,7 @@ func (f *fakeNetwork) Add(_ context.Context, _ types.SandboxID, networkName stri
 		return append([]types.NetworkInterface(nil), f.interfaces...), nil
 	}
 	if networkName == "" {
-		networkName = "default"
+		networkName = "ebpf"
 	}
 	result := make([]types.NetworkInterface, 0, len(specs))
 	for _, spec := range specs {
@@ -233,6 +233,9 @@ func (f *fakeNetwork) Add(_ context.Context, _ types.SandboxID, networkName stri
 			Index: spec.Index, Name: fmt.Sprintf("eth%d", spec.Index), TAP: fmt.Sprintf("tap%d", spec.Index),
 			MAC: fmt.Sprintf("02:00:00:00:00:%02x", spec.Index+1), Queues: spec.Queues,
 			QueueSize: network.DefaultQueueSize, Network: networkName,
+			AddressMode: types.AddressModeFixed,
+			HostAddress: fmt.Sprintf("10.89.0.%d", spec.Index+2),
+			IPv4:        &types.IPv4Config{Address: fmt.Sprintf("169.254.240.%d", spec.Index*4+2), Gateway: fmt.Sprintf("169.254.240.%d", spec.Index*4+1), Prefix: 30},
 		})
 	}
 	return result, nil
@@ -550,7 +553,7 @@ func newTestSandboxService(t *testing.T, diskError error) (*SandboxService, *[]s
 	if err != nil {
 		t.Fatal(err)
 	}
-	networkAdapter := &fakeNetwork{steps: &steps, namespace: "/var/run/netns/kumabox-test"}
+	networkAdapter := &fakeNetwork{steps: &steps}
 	networks, err := network.NewRegistry(networkAdapter)
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +563,7 @@ func newTestSandboxService(t *testing.T, diskError error) (*SandboxService, *[]s
 		catalog: catalog, disks: fakeDisk{steps: &steps, prepare: diskError},
 		networks: networks, runtimes: runtimes,
 		defaultVMM: types.VMMCloudHypervisor, cleanupTimeout: 10 * time.Second, stopTimeout: types.DefaultStopTimeout,
-		defaultNetwork: types.NetworkBackendCNI,
+		defaultNetwork: types.NetworkBackendEBPF,
 		reporter:       fakeReporter{steps: &steps},
 		newID:          func() (types.SandboxID, error) { return fixedID, nil },
 		now:            func() time.Time { return time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC) },
@@ -573,7 +576,7 @@ func newTestSandboxService(t *testing.T, diskError error) (*SandboxService, *[]s
 
 func testNetwork(t *testing.T, service *SandboxService) *fakeNetwork {
 	t.Helper()
-	provider, err := service.dependencies.networks.Provider(types.NetworkBackendCNI)
+	provider, err := service.dependencies.networks.Provider(types.NetworkBackendEBPF)
 	if err != nil {
 		t.Fatal(err)
 	}

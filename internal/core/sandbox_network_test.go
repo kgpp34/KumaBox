@@ -58,12 +58,17 @@ type resizeNetwork struct {
 	*fakeNetwork
 	owned     map[int]types.NetworkInterface
 	removeErr error
+	fixed     bool
 }
 
 func (f *resizeNetwork) Add(_ context.Context, id types.SandboxID, name string, specs ...network.AddSpec) ([]types.NetworkInterface, error) {
 	*f.steps = append(*f.steps, "network-add")
 	if name == "" {
-		name = "bridge"
+		if f.fixed {
+			name = "ebpf"
+		} else {
+			name = "bridge"
+		}
 	}
 	result := make([]types.NetworkInterface, 0, len(specs))
 	for _, spec := range specs {
@@ -75,6 +80,15 @@ func (f *resizeNetwork) Add(_ context.Context, id types.SandboxID, name string, 
 			Index: spec.Index, Name: fmt.Sprintf("eth%d", spec.Index), TAP: tap,
 			MAC: fmt.Sprintf("02:00:00:00:00:%02x", spec.Index+1), Queues: spec.Queues,
 			QueueSize: network.DefaultQueueSize, Network: name,
+		}
+		if f.fixed {
+			device.AddressMode = types.AddressModeFixed
+			device.HostAddress = fmt.Sprintf("10.89.0.%d", spec.Index+2)
+			device.IPv4 = &types.IPv4Config{
+				Address: fmt.Sprintf("169.254.240.%d", spec.Index*4+2),
+				Gateway: fmt.Sprintf("169.254.240.%d", spec.Index*4+1),
+				Prefix:  30,
+			}
 		}
 		f.owned[spec.Index] = device
 		result = append(result, device)
@@ -149,8 +163,8 @@ func (f *resizeRuntime) RemoveNIC(_ context.Context, _ vmm.Process, id string) e
 func newResizeService(t *testing.T, count int) (*SandboxService, *resizeNetwork, *resizeRuntime, *[]string) {
 	t.Helper()
 	service, steps := newTestSandboxService(t, nil)
-	base := &fakeNetwork{steps: steps, namespace: "/var/run/netns/kb-test"}
-	provider := &resizeNetwork{fakeNetwork: base, owned: make(map[int]types.NetworkInterface)}
+	base := &fakeNetwork{steps: steps}
+	provider := &resizeNetwork{fakeNetwork: base, owned: make(map[int]types.NetworkInterface), fixed: true}
 	networks, err := network.NewRegistry(provider)
 	if err != nil {
 		t.Fatal(err)
@@ -173,14 +187,14 @@ func newResizeService(t *testing.T, count int) (*SandboxService, *resizeNetwork,
 	record := types.Sandbox{
 		ID: fixedID, Config: types.SandboxConfig{
 			Name: "box", CPUs: 2, Memory: types.DefaultSandboxMemory, Storage: types.DefaultSandboxStorage,
-			NICs: count, NetworkName: "bridge",
+			NICs: count, NetworkName: "ebpf", NetworkBackend: types.NetworkBackendEBPF,
 		},
 		ImageDigest: digest, VMM: types.VMMCloudHypervisor,
-		Network: types.NetworkSetup{Backend: types.NetworkBackendCNI, Namespace: base.namespace, Interfaces: []types.NetworkInterface{}},
+		Network: types.NetworkSetup{Backend: types.NetworkBackendEBPF, Interfaces: []types.NetworkInterface{}},
 		State:   types.SandboxStateRunning, Generation: 4, CreatedAt: now, UpdatedAt: now,
 	}
 	for index := range count {
-		added, addErr := provider.Add(t.Context(), fixedID, "bridge", network.AddSpec{Index: index, Queues: 4})
+		added, addErr := provider.Add(t.Context(), fixedID, "ebpf", network.AddSpec{Index: index, Queues: 4})
 		if addErr != nil {
 			t.Fatal(addErr)
 		}
@@ -223,11 +237,12 @@ func TestNetResizeGrowsShrinksAndReusesFirstSlot(t *testing.T) {
 	}
 }
 
-func TestCreateZeroNICPreparesHotplugNamespace(t *testing.T) {
+func TestCreateZeroNICPreparesHotplugBackend(t *testing.T) {
 	service, steps := newTestSandboxService(t, nil)
 	provider := &resizeNetwork{
-		fakeNetwork: &fakeNetwork{steps: steps, namespace: "/var/run/netns/kb-test"},
+		fakeNetwork: &fakeNetwork{steps: steps},
 		owned:       make(map[int]types.NetworkInterface),
+		fixed:       true,
 	}
 	networks, err := network.NewRegistry(provider)
 	if err != nil {
@@ -244,11 +259,11 @@ func TestCreateZeroNICPreparesHotplugNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Network.Backend != types.NetworkBackendCNI || record.Network.Namespace == "" || record.Config.NICs != 0 {
+	if record.Network.Backend != types.NetworkBackendEBPF || record.Network.Namespace != "" || record.Config.NICs != 0 {
 		t.Fatalf("zero-NIC network state = %+v", record)
 	}
 	if _, err := service.Start(t.Context(), "box"); err != nil {
-		t.Fatalf("zero-NIC sandbox cannot start in its reserved namespace: %v", err)
+		t.Fatalf("zero-NIC sandbox cannot start: %v", err)
 	}
 }
 
@@ -288,6 +303,7 @@ func TestCreateZeroNICBridgePreservesHotplugPolicy(t *testing.T) {
 
 func TestNetResizeBridgeCanRemoveAndReaddLastNIC(t *testing.T) {
 	service, provider, _, _ := newResizeService(t, 1)
+	provider.fixed = false
 	networks, err := network.NewRegistry(&bridgeResizeNetwork{resizeNetwork: provider})
 	if err != nil {
 		t.Fatal(err)
@@ -295,8 +311,12 @@ func TestNetResizeBridgeCanRemoveAndReaddLastNIC(t *testing.T) {
 	service.dependencies.networks = networks
 	catalog := service.dependencies.catalog.(*fakeCatalog)
 	catalog.record.Config.NetworkBackend = types.NetworkBackendBridge
+	catalog.record.Config.NetworkName = "bridge"
 	catalog.record.Network.Backend = types.NetworkBackendBridge
 	catalog.record.Network.Namespace = ""
+	catalog.record.Network.Interfaces[0].AddressMode = ""
+	catalog.record.Network.Interfaces[0].HostAddress = ""
+	catalog.record.Network.Interfaces[0].Network = "bridge"
 	for _, count := range []int{0, 1} {
 		record, err := service.NetResize(t.Context(), "box", count)
 		if err != nil {

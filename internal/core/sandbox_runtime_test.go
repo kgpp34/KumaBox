@@ -177,7 +177,7 @@ func TestStartRecoversNetworkBeforeLaunchingInItsNamespace(t *testing.T) {
 		t.Fatalf("started record = %+v", record)
 	}
 	plan := testRuntime(t, service).plan
-	if plan.Network.Namespace != "/var/run/netns/kumabox-test" || len(plan.Network.Interfaces) != 1 {
+	if plan.Network.Backend != types.NetworkBackendEBPF || plan.Network.Namespace != "" || len(plan.Network.Interfaces) != 1 {
 		t.Fatalf("launch network = %+v", plan.Network)
 	}
 	if got := *steps; !reflect.DeepEqual(got, []string{

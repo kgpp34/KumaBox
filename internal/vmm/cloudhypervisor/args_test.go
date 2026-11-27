@@ -151,7 +151,7 @@ func TestBuildArgsMatchesDirectBootContract(t *testing.T) {
 			{Path: "/sandbox/cow.raw", Serial: vmm.COWSerial},
 		},
 		Network: types.NetworkSetup{
-			Backend: types.NetworkBackendCNI, Namespace: "/var/run/netns/kumabox-test",
+			Backend: types.NetworkBackendBridge,
 			Interfaces: []types.NetworkInterface{{
 				Index: 0, Name: "eth0", TAP: "tap12345678-0", MAC: "02:00:00:00:00:01",
 				Queues: 4, QueueSize: 512, Network: "bridge",

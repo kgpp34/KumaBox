@@ -160,8 +160,8 @@ func TestCreatePublishesResolvedNetworkWithCreatedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.State != types.SandboxStateCreated || record.Config.NetworkName != "default" ||
-		record.Network.Backend != types.NetworkBackendCNI || len(record.Network.Interfaces) != 2 {
+	if record.State != types.SandboxStateCreated || record.Config.NetworkName != "ebpf" ||
+		record.Network.Backend != types.NetworkBackendEBPF || len(record.Network.Interfaces) != 2 {
 		t.Fatalf("created network record = %+v", record)
 	}
 	networks := testNetwork(t, service)

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strconv"
 )
 
@@ -13,9 +12,6 @@ import (
 type NetworkBackend string
 
 const (
-	// NetworkBackendCNI selects a CNI plugin chain running in a private network
-	// namespace.
-	NetworkBackendCNI NetworkBackend = "cni"
 	// NetworkBackendBridge attaches TAP devices directly to a pre-existing host
 	// bridge. The guest obtains its address from the bridge's DHCP service.
 	NetworkBackendBridge NetworkBackend = "bridge"
@@ -26,7 +22,7 @@ const (
 // Validate rejects backend names that cannot be routed to an implementation.
 func (b NetworkBackend) Validate() error {
 	switch b {
-	case NetworkBackendCNI, NetworkBackendBridge, NetworkBackendEBPF:
+	case NetworkBackendBridge, NetworkBackendEBPF:
 		return nil
 	default:
 		return fmt.Errorf("unsupported network backend %q", b)
@@ -161,12 +157,8 @@ func (s NetworkSetup) Validate() error {
 	if err := s.Backend.Validate(); err != nil {
 		return err
 	}
-	if s.Backend == NetworkBackendBridge || s.Backend == NetworkBackendEBPF {
-		if s.Namespace != "" {
-			return errors.New("host TAP network setup must not have a namespace")
-		}
-	} else if !filepath.IsAbs(s.Namespace) {
-		return errors.New("network namespace must be an absolute path")
+	if s.Namespace != "" {
+		return errors.New("host TAP network setup must not have a namespace")
 	}
 	seen := make(map[int]struct{}, len(s.Interfaces))
 	previous := -1

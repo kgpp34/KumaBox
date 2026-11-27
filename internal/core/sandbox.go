@@ -17,7 +17,6 @@ import (
 	"github.com/kumabox/kumabox/internal/metadata/sqlite"
 	"github.com/kumabox/kumabox/internal/network"
 	bridgenet "github.com/kumabox/kumabox/internal/network/bridge"
-	"github.com/kumabox/kumabox/internal/network/cni"
 	"github.com/kumabox/kumabox/internal/network/tap"
 	"github.com/kumabox/kumabox/internal/sandbox"
 	sandboxcatalog "github.com/kumabox/kumabox/internal/sandbox/catalog"
@@ -185,20 +184,6 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	if err != nil {
 		return nil, err
 	}
-	cacheDir, err := storage.Join(configuration.Paths.Data, "cni", "cache")
-	if err != nil {
-		return nil, errors.Join(err, store.Close())
-	}
-	cniProvider, err := cni.New(cni.Options{
-		ConfDir:         configuration.Network.CNI.ConfDir,
-		BinDir:          configuration.Network.CNI.BinDir,
-		CacheDir:        cacheDir,
-		NamespacePrefix: configuration.Network.NamespacePrefix(),
-		CleanupTimeout:  configuration.Network.CleanupTimeout,
-	}, store)
-	if err != nil {
-		return nil, errors.Join(err, store.Close())
-	}
 	bridgeLeaseDir, err := storage.Join(configuration.Paths.Data, "network", "bridge")
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
@@ -231,7 +216,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	if err := tapProvider.StartPool(ctx); err != nil {
 		return nil, errors.Join(err, tapProvider.Close(), store.Close())
 	}
-	networks, err := network.NewRegistry(cniProvider, bridgeProvider, tapProvider)
+	networks, err := network.NewRegistry(bridgeProvider, tapProvider)
 	if err != nil {
 		return nil, errors.Join(err, tapProvider.Close(), store.Close())
 	}
@@ -240,7 +225,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	service, err := newSandboxService(sandboxDependencies{
 		roots: configuration.Paths, paths: sandboxPaths, imagePaths: imagePaths, images: images.NewGuard(imagePaths, imageCatalog),
 		catalog: sandboxCatalog, disks: disks, networks: networks, runtimes: runtimes, reporter: reporter,
-		store: store, defaultVMM: defaultVMM, defaultNetwork: types.NetworkBackendCNI,
+		store: store, defaultVMM: defaultVMM, defaultNetwork: types.NetworkBackendEBPF,
 		cleanupTimeout: max(configuration.Sandbox.CleanupTimeout, configuration.Network.CleanupTimeout),
 		stopTimeout:    configuration.Sandbox.StopTimeout,
 		machineIDSync:  configuration.Sandbox.MachineIDSync,

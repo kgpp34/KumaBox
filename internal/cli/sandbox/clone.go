@@ -110,7 +110,7 @@ func NewCloneCommand(configuration configProvider) *cobra.Command {
 	command.Flags().StringVar(&memoryMode, "restore-mode", "auto", "memory loading: auto, copy, ondemand, or mmap (requires a compatible monitor and private memory)")
 	command.Flags().StringVar(&cowIOMode, "cow-io", "", "override root disk I/O: auto, direct, or buffered (default: inherit)")
 	command.Flags().IntVar(&nics, "nics", 0, "override the captured NIC count, including zero")
-	command.Flags().StringVar(&networkName, "network", "", "use another CNI network (default: inherit)")
+	command.Flags().StringVar(&networkName, "network", "", "override the captured network name (default: inherit)")
 	command.Flags().StringArrayVar(&dataDiskFlags, "data-disk", nil, "add a new managed disk: size=20GiB[,name=db][,fstype=ext4|none][,directio=on|off|auto]; repeatable")
 	command.Flags().BoolVar(&waitNetwork, "wait-network", false, "configure the guest identity and network before returning")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the cloned sandbox as indented JSON")

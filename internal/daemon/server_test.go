@@ -24,7 +24,6 @@ func nodeConfig(t *testing.T) config.Config {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	cfg := config.Default()
 	cfg.Paths = storage.Roots{Data: filepath.Join(dir, "data"), Run: filepath.Join(dir, "run"), Log: filepath.Join(dir, "log")}
-	cfg.Network.CNI.ConfDir = filepath.Join(dir, "cni")
 	return cfg
 }
 

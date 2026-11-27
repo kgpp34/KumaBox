@@ -85,9 +85,9 @@ func TestMarkCreatedAtomicallyPublishesResolvedNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup := types.NetworkSetup{
-		Backend: types.NetworkBackendCNI, Namespace: "/var/run/netns/kumabox-test",
+		Backend: types.NetworkBackendBridge,
 		Interfaces: []types.NetworkInterface{{
-			Index: 0, Name: "eth0", TAP: "tap0", MAC: "02:00:00:00:00:01",
+			Index: 0, Name: "eth0", TAP: "bt0", MAC: "02:00:00:00:00:01",
 			Queues: 4, QueueSize: 512, Network: "bridge",
 			IPv4: &types.IPv4Config{Address: "10.42.0.2", Gateway: "10.42.0.1", Prefix: 24},
 		}},
@@ -97,7 +97,7 @@ func TestMarkCreatedAtomicallyPublishesResolvedNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	if createdRecord.State != types.SandboxStateCreated || createdRecord.Generation != 2 ||
-		createdRecord.Config.NetworkName != "bridge" || createdRecord.Network.Namespace != setup.Namespace ||
+		createdRecord.Config.NetworkName != "bridge" || createdRecord.Network.Backend != types.NetworkBackendBridge ||
 		len(createdRecord.Network.Interfaces) != 1 || createdRecord.Network.Interfaces[0].IPv4 == nil {
 		t.Fatalf("created network record = %+v", createdRecord)
 	}
@@ -123,7 +123,7 @@ func TestUpdateNetworkKeepsRunningProcessGeneration(t *testing.T) {
 		ID:          id,
 		Config:      types.SandboxConfig{Name: "box", CPUs: 2, Memory: types.DefaultSandboxMemory, Storage: types.DefaultSandboxStorage},
 		ImageDigest: testDigest(t, 'a'), VMM: types.VMMCloudHypervisor,
-		Network: types.NetworkSetup{Backend: types.NetworkBackendCNI, Namespace: "/var/run/netns/kb-box", Interfaces: []types.NetworkInterface{}},
+		Network: types.NetworkSetup{Backend: types.NetworkBackendBridge, Interfaces: []types.NetworkInterface{}},
 		State:   types.SandboxStateRunning, Generation: 4, CreatedAt: created, UpdatedAt: created,
 	}
 	if err := store.Update(t.Context(), func(writer metadata.Writer) error {
@@ -132,7 +132,7 @@ func TestUpdateNetworkKeepsRunningProcessGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := New(store, nil)
-	device := types.NetworkInterface{Index: 0, Name: "eth0", TAP: "tap0", MAC: "02:00:00:00:00:01", Queues: 4, QueueSize: 512, Network: "bridge"}
+	device := types.NetworkInterface{Index: 0, Name: "eth0", TAP: "bt0", MAC: "02:00:00:00:00:01", Queues: 4, QueueSize: 512, Network: "bridge"}
 	setup := record.Network
 	setup.Interfaces = []types.NetworkInterface{device}
 	updated, err := catalog.UpdateNetwork(t.Context(), id, 4, setup, "bridge", created.Add(time.Second))
@@ -147,7 +147,7 @@ func TestUpdateNetworkKeepsRunningProcessGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Config.NICs != 0 || updated.Network.Backend != types.NetworkBackendCNI || updated.Config.NetworkName != "bridge" {
+	if updated.Config.NICs != 0 || updated.Network.Backend != types.NetworkBackendBridge || updated.Config.NetworkName != "bridge" {
 		t.Fatalf("zero-NIC sandbox lost hotplug identity: %+v", updated)
 	}
 	if _, err := catalog.UpdateNetwork(t.Context(), id, 3, setup, "bridge", created.Add(3*time.Second)); err == nil {

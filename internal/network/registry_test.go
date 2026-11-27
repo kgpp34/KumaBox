@@ -26,7 +26,7 @@ func TestRegistryCloseReleasesEveryProviderOnce(t *testing.T) {
 	failure := errors.New("descriptor close failed")
 	first := &closingProvider{registryProvider: registryProvider{backend: types.NetworkBackendEBPF}, err: failure}
 	second := &closingProvider{registryProvider: registryProvider{backend: types.NetworkBackendBridge}}
-	registry, err := NewRegistry(first, second, &registryProvider{backend: types.NetworkBackendCNI})
+	registry, err := NewRegistry(first, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,12 +69,12 @@ func (*registryProvider) Unquiesce(context.Context, types.SandboxID) error { ret
 func (*registryProvider) Delete(context.Context, types.SandboxID) error    { return nil }
 
 func TestRegistryRoutesPersistedBackend(t *testing.T) {
-	provider := &registryProvider{backend: types.NetworkBackendCNI}
+	provider := &registryProvider{backend: types.NetworkBackendEBPF}
 	registry, err := NewRegistry(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := registry.Provider(types.NetworkBackendCNI)
+	resolved, err := registry.Provider(types.NetworkBackendEBPF)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestRegistryRejectsInvalidSetsAndUnavailableBackends(t *testing.T) {
 	if _, err := NewRegistry(typedNil); err == nil {
 		t.Fatal("NewRegistry accepted a typed nil provider")
 	}
-	provider := &registryProvider{backend: types.NetworkBackendCNI}
+	provider := &registryProvider{backend: types.NetworkBackendEBPF}
 	if _, err := NewRegistry(provider, provider); err == nil {
 		t.Fatal("NewRegistry accepted a duplicate provider")
 	}
@@ -96,7 +96,7 @@ func TestRegistryRejectsInvalidSetsAndUnavailableBackends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.Provider(types.NetworkBackendCNI); err == nil {
+	if _, err := registry.Provider(types.NetworkBackendEBPF); err == nil {
 		t.Fatal("Provider resolved an unavailable backend")
 	} else if code, ok := errdefs.CodeOf(err); !ok || code != errdefs.CodeHostIncompatible {
 		t.Fatalf("Provider error code = %q, %v; want %q", code, err, errdefs.CodeHostIncompatible)

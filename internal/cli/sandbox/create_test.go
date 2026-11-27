@@ -139,9 +139,9 @@ func TestWriteResultUsesFullIDAndIndentedJSON(t *testing.T) {
 		ImageDigest: digest, VMM: types.VMMCloudHypervisor, State: types.SandboxStateCreated, Generation: 2,
 		CreatedAt: time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 9, 15, 10, 0, 1, 0, time.UTC),
 		Network: types.NetworkSetup{
-			Backend: types.NetworkBackendCNI, Namespace: "/var/run/netns/kumabox-test",
+			Backend: types.NetworkBackendBridge,
 			Interfaces: []types.NetworkInterface{{
-				Index: 0, Name: "eth0", TAP: "tap0", MAC: "02:00:00:00:00:01",
+				Index: 0, Name: "eth0", TAP: "bt0", MAC: "02:00:00:00:00:01",
 				Queues: 4, QueueSize: 512, Network: "bridge",
 				IPv4: &types.IPv4Config{Address: "10.42.0.2", Gateway: "10.42.0.1", Prefix: 24},
 			}},
@@ -363,12 +363,10 @@ func seedImage(t *testing.T, roots storage.Roots) {
 	}
 }
 
-// sandboxTestConfig isolates host CNI discovery and scopes state to one test directory.
+// sandboxTestConfig scopes node state to one isolated test directory.
 func sandboxTestConfig(t *testing.T, roots storage.Roots) config.Config {
 	configuration := config.Default()
 	configuration.Paths = roots
-	configuration.Network.CNI.ConfDir = filepath.Join(roots.Data, "cni-conf")
-	configuration.Network.CNI.BinDir = filepath.Join(roots.Data, "cni-bin")
 	startTestNode(t, configuration)
 	return configuration
 }

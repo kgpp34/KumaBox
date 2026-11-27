@@ -52,9 +52,6 @@ func (*Provider) Recover(context.Context, types.SandboxID, string, []types.Netwo
 func (*Provider) Quiesce(context.Context, types.SandboxID) error   { return ErrUnsupported }
 func (*Provider) Unquiesce(context.Context, types.SandboxID) error { return ErrUnsupported }
 func (*Provider) Delete(context.Context, types.SandboxID) error    { return ErrUnsupported }
-func (*Provider) Allocated(context.Context, types.SandboxID) ([]int, error) {
-	return nil, ErrUnsupported
+func (*Provider) OwnedIDs(context.Context) ([]types.SandboxID, error) {
+	return nil, nil
 }
-func (*Provider) Remove(context.Context, types.SandboxID, ...int) error { return ErrUnsupported }
-func (*Provider) IndexForTAP(types.SandboxID, string) (int, bool)       { return 0, false }
-func (*Provider) OwnedIDs(context.Context) ([]types.SandboxID, error)   { return nil, nil }

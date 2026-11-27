@@ -130,8 +130,6 @@ func TestInvalidConfigurationUsesDomainExitCode(t *testing.T) {
 
 func TestNetworkFlagsAreBoundIntoConfiguration(t *testing.T) {
 	for _, args := range [][]string{
-		{"--cni-conf-dir", "relative", "version"},
-		{"--cni-bin-dir", "relative", "version"},
 		{"--dns", "not-an-ip", "version"},
 	} {
 		err := Execute(t.Context(), args, &bytes.Buffer{}, &bytes.Buffer{})

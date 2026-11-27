@@ -165,16 +165,16 @@ func TestCommandValidation(t *testing.T) {
 	}
 }
 
-func TestSameGuestTreatsLegacyEmptyBackendAsCNI(t *testing.T) {
-	legacy := SandboxConfig{Name: "demo", CPUs: 1, Memory: MinSandboxMemory, Storage: MinSandboxStorage, NICs: 1, NetworkName: "default"}
-	explicit := legacy
-	explicit.NetworkBackend = NetworkBackendCNI
-	if !legacy.SameGuest(explicit) {
-		t.Fatal("legacy empty backend is not compatible with explicit CNI")
+func TestSameGuestTreatsEmptyBackendAsEBPF(t *testing.T) {
+	omitted := SandboxConfig{Name: "demo", CPUs: 1, Memory: MinSandboxMemory, Storage: MinSandboxStorage, NICs: 1, NetworkName: "ebpf"}
+	explicit := omitted
+	explicit.NetworkBackend = NetworkBackendEBPF
+	if !omitted.SameGuest(explicit) {
+		t.Fatal("omitted backend is not compatible with explicit eBPF")
 	}
 	explicit.NetworkBackend = NetworkBackendBridge
 	explicit.NetworkName = "br0"
-	if legacy.SameGuest(explicit) {
-		t.Fatal("CNI and bridge configs compared equal")
+	if omitted.SameGuest(explicit) {
+		t.Fatal("eBPF and bridge configs compared equal")
 	}
 }

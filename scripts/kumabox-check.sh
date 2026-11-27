@@ -19,18 +19,17 @@ export PATH
 KUMABOX_ROOT_DIR="${KUMABOX_ROOT_DIR:-/var/lib/kumabox}"
 KUMABOX_RUN_DIR="${KUMABOX_RUN_DIR:-/run/kumabox}"
 KUMABOX_LOG_DIR="${KUMABOX_LOG_DIR:-/var/log/kumabox}"
-KUMABOX_CNI_CONF_DIR="${KUMABOX_CNI_CONF_DIR:-/etc/cni/net.d}"
-KUMABOX_CNI_BIN_DIR="${KUMABOX_CNI_BIN_DIR:-/opt/cni/bin}"
+KUMABOX_EBPF_SUBNET="${KUMABOX_EBPF_SUBNET:-10.89.0.0/16}"
+KUMABOX_EBPF_PREFIX="${KUMABOX_EBPF_PREFIX:-kt}"
 
 # Dependency versions
-CH_VERSION="${CH_VERSION:-v53.0}"
-CNI_VERSION="${CNI_VERSION:-v1.9.1}"
+CH_VERSION="${CH_VERSION:-v55.0}"
 
 # Architecture detection
 ARCH=$(uname -m)
 case "$ARCH" in
-    x86_64)  GO_ARCH="amd64"; CH_SUFFIX="" ;;
-    aarch64) GO_ARCH="arm64"; CH_SUFFIX="-aarch64" ;;
+    x86_64)  CH_SUFFIX="" ;;
+    aarch64) CH_SUFFIX="-aarch64" ;;
     *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 
@@ -39,28 +38,25 @@ esac
 # ---------------------------------------------------------------------------
 FIX=false
 UPGRADE=false
-SUBNET=""
 for arg in "$@"; do
     case "$arg" in
         --fix)     FIX=true ;;
         --upgrade) FIX=true; UPGRADE=true ;;
-        --subnet=*) SUBNET="${arg#--subnet=}" ;;
+        --subnet=*) KUMABOX_EBPF_SUBNET="${arg#--subnet=}" ;;
         -h|--help)
             cat <<EOF
 Usage: $0 [--fix] [--upgrade] [--subnet=CIDR]
 
 Options:
-  --fix            Attempt to fix detected issues (dirs, sysctl, iptables, CNI config)
+  --fix            Attempt to fix detected issues (dirs, sysctl, bpffs, eBPF NAT)
   --upgrade        Fix issues and install/upgrade dependencies:
                      cloud-hypervisor ${CH_VERSION}
-                     CNI plugins      ${CNI_VERSION}
-  --subnet=CIDR    Subnet for generated CNI bridge config (default: 10.88.0.0/16)
+  --subnet=CIDR    Subnet for eBPF host NAT rules (default: ${KUMABOX_EBPF_SUBNET})
 
 Environment variables:
-  CH_VERSION    Cloud Hypervisor version    (default: ${CH_VERSION})
-  CNI_VERSION   CNI plugins version         (default: ${CNI_VERSION})
+  CH_VERSION           Cloud Hypervisor version (default: ${CH_VERSION})
   KUMABOX_ROOT_DIR / KUMABOX_RUN_DIR / KUMABOX_LOG_DIR
-  KUMABOX_CNI_CONF_DIR / KUMABOX_CNI_BIN_DIR
+  KUMABOX_EBPF_SUBNET / KUMABOX_EBPF_PREFIX
 EOF
             exit 0
             ;;
@@ -80,144 +76,15 @@ fixed()  { printf "  \033[38;5;81m[FIXED]\033[0m %s\n" "$1"; }
 header() { printf "\n\033[1;38;5;111m%s\033[0m\n" "$1"; }
 
 # ---------------------------------------------------------------------------
-# CNI conflist generator
-# ---------------------------------------------------------------------------
-generate_cni_conflist() {
-    local subnet="${SUBNET:-10.88.0.0/16}"
-
-    # Extract gateway: replace last octet of network address with .1
-    local network_part
-    network_part=$(echo "$subnet" | cut -d/ -f1)
-    local prefix_len
-    prefix_len=$(echo "$subnet" | cut -d/ -f2)
-    # Simple gateway: network address with last octet = 1
-    local gateway
-    gateway=$(echo "$network_part" | awk -F. '{printf "%s.%s.%s.1", $1, $2, $3}')
-
-    # Match the host egress MTU (GCP is 1460, not 1500) so the bridge and TAPs do not
-    # blackhole large packets on the way out.
-    local host_iface host_mtu
-    host_iface=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
-    host_mtu=$(ip link show "$host_iface" 2>/dev/null | sed -n 's/.* mtu \([0-9]\{1,\}\).*/\1/p')
-    host_mtu=${host_mtu:-1500}
-
-    info "generating CNI conflist: subnet=${subnet} gateway=${gateway} mtu=${host_mtu}"
-    mkdir -p "$KUMABOX_CNI_CONF_DIR"
-    cat > "$CNI_CONFLIST" <<CNIEOF
-{
-  "cniVersion": "1.0.0",
-  "name": "kumabox",
-  "plugins": [
-    {
-      "type": "bridge",
-      "bridge": "kumabox0",
-      "mtu": ${host_mtu},
-      "isGateway": true,
-      "ipMasq": false,
-      "ipMasqBackend": "nftables",
-      "hairpinMode": true,
-      "ipam": {
-        "type": "host-local",
-        "ranges": [
-          [{"subnet": "${subnet}", "gateway": "${gateway}"}]
-        ],
-        "routes": [
-          {"dst": "0.0.0.0/0"}
-        ]
-      }
-    }
-  ]
-}
-CNIEOF
-    fixed "generated $CNI_CONFLIST (subnet: ${subnet})"
-}
-
-# ---------------------------------------------------------------------------
-# Host MASQUERADE
-# ---------------------------------------------------------------------------
-# The CNI bridge plugin's per-VM ipMasq leaks one nft rule per sandbox. The
-# conflist therefore disables it and one host rule covers the whole subnet.
-masquerade_subnet() {
-    local subnet="${SUBNET:-10.88.0.0/16}"
-    if [ -f "${CNI_CONFLIST:-}" ] && command -v python3 >/dev/null 2>&1; then
-        local parsed
-        parsed=$(python3 - "$CNI_CONFLIST" <<'PY' 2>/dev/null || true
-import json,sys
-c=json.load(open(sys.argv[1]))
-print(c["plugins"][0]["ipam"]["ranges"][0][0]["subnet"])
-PY
-)
-        [ -n "$parsed" ] && subnet="$parsed"
-    fi
-    printf '%s\n' "$subnet"
-}
-
-ensure_host_masquerade() {
-    local subnet="${1:-10.88.0.0/16}"
-    if ! command -v nft >/dev/null 2>&1; then
-        warn "nft is required for the host MASQUERADE rule"
-        return
-    fi
-    mkdir -p /etc/kumabox
-    cat > /etc/kumabox/masquerade.nft <<EOF
-table ip kumabox {
-	chain postrouting {
-		type nat hook postrouting priority srcnat; policy accept;
-		ip saddr ${subnet} ip daddr != ${subnet} masquerade
-	}
-}
-EOF
-    cat > /etc/systemd/system/kumabox-masquerade.service <<'UNIT'
-[Unit]
-Description=KumaBox CNI masquerade for the sandbox bridge subnet
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=-/usr/sbin/nft delete table ip kumabox
-ExecStart=/usr/sbin/nft -f /etc/kumabox/masquerade.nft
-ExecStop=-/usr/sbin/nft delete table ip kumabox
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl daemon-reload
-        systemctl enable --now kumabox-masquerade.service
-    else
-        nft delete table ip kumabox 2>/dev/null || true
-        nft -f /etc/kumabox/masquerade.nft
-    fi
-    fixed "host MASQUERADE for ${subnet}"
-}
-
-check_host_masquerade() {
-    local subnet
-    subnet=$(masquerade_subnet)
-    if systemctl is-active --quiet kumabox-masquerade.service 2>/dev/null &&
-        nft list table ip kumabox 2>/dev/null | grep -Fq "$subnet"; then
-        pass "host MASQUERADE: ${subnet}"
-        return
-    fi
-    warn "host MASQUERADE for ${subnet} is missing"
-    if $FIX; then
-        ensure_host_masquerade "$subnet"
-    fi
-}
-
-# ---------------------------------------------------------------------------
 # 1. Binary dependencies
 # ---------------------------------------------------------------------------
 header "Binary dependencies"
 
-# Map binary name → apt package name for auto-install.
+# Map binary name -> apt package name for auto-install.
 bin_to_pkg() {
     case "$1" in
         mkfs.erofs) echo "erofs-utils" ;;
         mkfs.ext4)  echo "e2fsprogs" ;;
-        nft)        echo "nftables" ;;
         *)          echo "" ;;
     esac
 }
@@ -258,8 +125,8 @@ check_binary() {
             mkfs.erofs)       ver=$("$name" --version 2>&1 | head -1) || true ;;
         esac
         if { [ "$name" = "cloud-hypervisor" ] || [ "$name" = "ch-remote" ]; } \
-            && ! version_at_least "$(binary_version "$ver")" "${CH_VERSION#v}"; then
-            fail "$name (${ver:-unknown}) is older than required ${CH_VERSION}"
+            && ! version_at_least "$(binary_version "$ver")" "53.0"; then
+            fail "$name (${ver:-unknown}) is older than minimum v53.0 (recommended ${CH_VERSION})"
             return
         fi
         if [ "$name" = "mkfs.erofs" ] && ! erofs_version_ok "$ver"; then
@@ -344,7 +211,6 @@ check_dir "${KUMABOX_ROOT_DIR}/images/layers"
 check_dir "${KUMABOX_ROOT_DIR}/images/boot"
 check_dir "${KUMABOX_ROOT_DIR}/sandboxes"
 check_dir "${KUMABOX_ROOT_DIR}/snapshots"
-check_dir "${KUMABOX_ROOT_DIR}/network/cni-cache"
 check_dir "${KUMABOX_ROOT_DIR}/staging/imports"
 check_dir "${KUMABOX_ROOT_DIR}/staging/snapshots"
 check_dir "${KUMABOX_ROOT_DIR}/staging/restores"
@@ -352,12 +218,11 @@ check_dir "${KUMABOX_RUN_DIR}/locks/images"
 check_dir "${KUMABOX_RUN_DIR}/locks/sandboxes"
 check_dir "${KUMABOX_RUN_DIR}/sandboxes"
 check_dir "${KUMABOX_LOG_DIR}/sandboxes"
-check_dir /run/netns
 
 # ---------------------------------------------------------------------------
-# 4. Sysctl
+# 4. Sysctl & eBPF networking
 # ---------------------------------------------------------------------------
-header "Sysctl"
+header "Sysctl & eBPF networking"
 
 check_sysctl() {
     local key="$1"
@@ -376,105 +241,44 @@ check_sysctl() {
 
 check_sysctl net.ipv4.ip_forward 1
 
-# br_netfilter must be loaded for bridge sysctl keys to exist.
-if ! sysctl -n net.bridge.bridge-nf-call-iptables &>/dev/null; then
+if mountpoint -q /sys/fs/bpf 2>/dev/null; then
+    pass "/sys/fs/bpf mounted"
+else
+    fail "/sys/fs/bpf is not mounted"
     if $FIX; then
-        modprobe br_netfilter 2>/dev/null && fixed "modprobe br_netfilter" || warn "failed to load br_netfilter"
+        mount -t bpf bpf /sys/fs/bpf 2>/dev/null && fixed "mounted /sys/fs/bpf" || warn "failed to mount /sys/fs/bpf"
     fi
 fi
-check_sysctl net.bridge.bridge-nf-call-iptables 1
 
-# ---------------------------------------------------------------------------
-# 5. iptables FORWARD rules for KumaBox bridge
-# ---------------------------------------------------------------------------
-header "iptables FORWARD (kumabox0)"
+ebpf_helper=""
+if command -v kumabox-ebpf >/dev/null 2>&1; then
+    ebpf_helper="kumabox-ebpf"
+elif [ -x "$(dirname "$0")/kumabox-ebpf.sh" ]; then
+    ebpf_helper="$(dirname "$0")/kumabox-ebpf.sh"
+fi
 
-check_iptables_rule() {
-    local desc="$1"
-    shift
-    if iptables -C "$@" 2>/dev/null; then
-        pass "$desc"
+if [ -n "$ebpf_helper" ]; then
+    if "$ebpf_helper" check "$KUMABOX_EBPF_SUBNET" "$KUMABOX_EBPF_PREFIX" >/dev/null 2>&1; then
+        pass "eBPF host NAT/forwarding (${KUMABOX_EBPF_SUBNET}, prefix ${KUMABOX_EBPF_PREFIX})"
     else
-        fail "$desc"
+        warn "eBPF host NAT/forwarding (${KUMABOX_EBPF_SUBNET}) is not configured"
         if $FIX; then
-            iptables -A "$@" 2>/dev/null && fixed "iptables -A $*" || warn "failed to add rule"
+            "$ebpf_helper" setup "$KUMABOX_EBPF_SUBNET" "$KUMABOX_EBPF_PREFIX" >/dev/null 2>&1 \
+                && fixed "configured eBPF host NAT/forwarding (${KUMABOX_EBPF_SUBNET})" \
+                || warn "failed to configure eBPF host rules"
         fi
     fi
-}
-
-check_iptables_rule "FORWARD -i kumabox0 -j ACCEPT" \
-    FORWARD -i kumabox0 -j ACCEPT
-check_iptables_rule "FORWARD -o kumabox0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT" \
-    FORWARD -o kumabox0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-
-# Clamp TCP MSS to the path MTU: on a host whose egress MTU is below the bridge's
-# (e.g. GCP's 1460), guests otherwise blackhole large TLS/data packets that carry DF.
-mss_desc="mangle FORWARD TCPMSS clamp-mss-to-pmtu"
-if iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
-    pass "$mss_desc"
 else
-    fail "$mss_desc"
-    if $FIX; then
-        iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
-            && fixed "$mss_desc" || warn "failed to add MSS clamp"
-    fi
+    warn "kumabox-ebpf helper not found in PATH"
 fi
 
 # ---------------------------------------------------------------------------
-# 6. CNI configuration
-# ---------------------------------------------------------------------------
-header "CNI configuration"
-
-CNI_CONFLIST="${KUMABOX_CNI_CONF_DIR}/10-kumabox.conflist"
-
-if [ -f "$CNI_CONFLIST" ]; then
-    pass "conflist: $(basename "$CNI_CONFLIST")"
-else
-    fail "$CNI_CONFLIST does not exist"
-    if $FIX; then
-        generate_cni_conflist
-    fi
-fi
-
-# Prefer one host-level MASQUERADE over the bridge plugin's per-sandbox rules.
-if [ -f "$CNI_CONFLIST" ]; then
-    if grep -Eq '"ipMasq"[[:space:]]*:[[:space:]]*true' "$CNI_CONFLIST"; then
-        warn "$CNI_CONFLIST still enables per-sandbox ipMasq"
-        if $FIX; then
-            sed -i 's/"ipMasq"[[:space:]]*:[[:space:]]*true/"ipMasq": false/' "$CNI_CONFLIST"
-            fixed "disabled per-sandbox ipMasq"
-        fi
-    fi
-    check_host_masquerade
-fi
-
-# ---------------------------------------------------------------------------
-# 7. CNI plugins
-# ---------------------------------------------------------------------------
-header "CNI plugins (${KUMABOX_CNI_BIN_DIR})"
-
-CNI_REQUIRED="bridge host-local loopback"
-
-if [ -d "$KUMABOX_CNI_BIN_DIR" ]; then
-    for plugin in $CNI_REQUIRED; do
-        if [ -x "${KUMABOX_CNI_BIN_DIR}/${plugin}" ]; then
-            pass "$plugin"
-        else
-            fail "$plugin not found"
-        fi
-    done
-else
-    fail "$KUMABOX_CNI_BIN_DIR does not exist"
-fi
-
-# ---------------------------------------------------------------------------
-# 8. Upgrade / Install
+# 5. Upgrade / Install
 # ---------------------------------------------------------------------------
 if $UPGRADE; then
     tmpdir=$(mktemp -d)
     trap 'rm -rf "$tmpdir"' EXIT
 
-    # -- cloud-hypervisor --------------------------------------------------
     header "Install cloud-hypervisor ${CH_VERSION}"
 
     current_ch=""
@@ -497,7 +301,6 @@ if $UPGRADE; then
         fi
     fi
 
-    # -- ch-remote ----------------------------------------------------------
     header "Install ch-remote ${CH_VERSION}"
 
     current_chr=""
@@ -517,24 +320,6 @@ if $UPGRADE; then
             fail "failed to download ch-remote from ${chr_url}"
         fi
     fi
-
-    # -- CNI plugins --------------------------------------------------------
-    header "Install CNI plugins ${CNI_VERSION}"
-
-    cni_tarball="cni-plugins-linux-${GO_ARCH}-${CNI_VERSION}.tgz"
-    cni_url="https://github.com/containernetworking/plugins/releases/download/${CNI_VERSION}/${cni_tarball}"
-    info "downloading ${cni_url}"
-    if curl -fsSL -o "${tmpdir}/${cni_tarball}" "$cni_url"; then
-        mkdir -p "$KUMABOX_CNI_BIN_DIR"
-        tar -xzf "${tmpdir}/${cni_tarball}" -C "$KUMABOX_CNI_BIN_DIR"
-        fixed "CNI plugins ${CNI_VERSION} -> ${KUMABOX_CNI_BIN_DIR}"
-        info "installed plugins:"
-        for p in "$KUMABOX_CNI_BIN_DIR"/*; do
-            [ -x "$p" ] && info "  $(basename "$p")"
-        done
-    else
-        fail "failed to download CNI plugins from ${cni_url}"
-    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -546,7 +331,7 @@ printf "  \033[38;5;42m%d passed\033[0m · \033[38;5;214m%d warnings\033[0m · \
 
 if [ "$FAIL" -gt 0 ] && ! $FIX; then
     info "Run '$0 --fix' to attempt automatic fixes"
-    info "Run '$0 --upgrade' to install/upgrade cloud-hypervisor and CNI plugins"
+    info "Run '$0 --upgrade' to install/upgrade cloud-hypervisor"
 fi
 
 [ "$FAIL" -eq 0 ] || exit 1

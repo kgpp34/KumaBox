@@ -243,7 +243,7 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--probe", required=True, help="static Linux amd64 node_probe binary built from tests/e2e/testdata/node_probe.go")
     parser.add_argument("--nics", nargs="+", type=int, choices=(0, 1), default=[0, 1])
-    parser.add_argument("--network-backend", choices=("cni", "ebpf"), default="ebpf")
+    parser.add_argument("--network-backend", choices=("ebpf",), default="ebpf")
     parser.add_argument("--report", default="/tmp/kumabox-daemon-e2e.json")
     args = parser.parse_args()
     if os.geteuid() != 0:

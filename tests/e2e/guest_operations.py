@@ -384,7 +384,7 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--commit", required=True, help="expected guest agent commit")
     parser.add_argument("--nics", nargs="+", type=int, choices=(0, 1), default=[0, 1])
-    parser.add_argument("--network-backend", choices=("cni", "ebpf"), default="ebpf")
+    parser.add_argument("--network-backend", choices=("ebpf",), default="ebpf")
     parser.add_argument("--socket")
     parser.add_argument("--root-dir", help="daemon data root (not a client policy override)")
     parser.add_argument("--run-dir")

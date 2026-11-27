@@ -21,7 +21,6 @@ import (
 	"github.com/kumabox/kumabox/internal/images/source"
 	"github.com/kumabox/kumabox/internal/metadata"
 	"github.com/kumabox/kumabox/internal/metadata/sqlite"
-	networkcni "github.com/kumabox/kumabox/internal/network/cni"
 	sandboxcatalog "github.com/kumabox/kumabox/internal/sandbox/catalog"
 	snapshotcatalog "github.com/kumabox/kumabox/internal/snapshot/catalog"
 	"github.com/kumabox/kumabox/internal/types"
@@ -139,6 +138,5 @@ func NewRegistrySource(reference string) (images.Source, string, error) {
 func metadataCollections() []metadata.Collection {
 	result := catalog.Collections()
 	result = append(result, sandboxcatalog.Collections()...)
-	result = append(result, networkcni.Collections()...)
 	return append(result, snapshotcatalog.Collections()...)
 }

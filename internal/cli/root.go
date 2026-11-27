@@ -126,7 +126,7 @@ func newRootCommand() (*cobra.Command, error) {
 				return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 			}
 			if command.Name() != "daemon" {
-				for _, name := range []string{"root-dir", "log-dir", "cni-conf-dir", "cni-bin-dir", "dns"} {
+				for _, name := range []string{"root-dir", "log-dir", "dns"} {
 					if command.Flags().Changed(name) {
 						return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, fmt.Errorf("--%s configures the daemon; set it on kumabox daemon and select the client endpoint with --socket", name))
 					}
@@ -145,13 +145,11 @@ func newRootCommand() (*cobra.Command, error) {
 	flags.String("root-dir", configuration.Paths.Data, "persistent data directory")
 	flags.String("run-dir", configuration.Paths.Run, "runtime state directory")
 	flags.String("log-dir", configuration.Paths.Log, "log directory")
-	flags.String("cni-conf-dir", configuration.Network.CNI.ConfDir, "CNI .conflist directory")
-	flags.String("cni-bin-dir", configuration.Network.CNI.BinDir, "CNI plugin binary directory")
 	flags.String("dns", configuration.Network.DNS, "comma-separated guest DNS servers")
 	for key, name := range map[string]string{
 		"client.socket": "socket",
 		"paths.data":    "root-dir", "paths.run": "run-dir", "paths.log": "log-dir",
-		"network.cni.conf_dir": "cni-conf-dir", "network.cni.bin_dir": "cni-bin-dir", "network.dns": "dns",
+		"network.dns": "dns",
 	} {
 		if err := loader.BindFlag(key, flags.Lookup(name)); err != nil {
 			return nil, fmt.Errorf("bind --%s: %w", name, err)

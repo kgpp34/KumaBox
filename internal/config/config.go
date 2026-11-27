@@ -103,16 +103,13 @@ type Sandbox struct {
 
 // Network contains host networking policy shared by provider implementations.
 type Network struct {
-	// CNI locates network configuration and plugin executables installed by the
-	// host administrator.
-	CNI CNI `mapstructure:"cni"`
 	// EBPF configures fixed guest identities on isolated host TAPs.
 	EBPF EBPF `mapstructure:"ebpf"`
 	// DNS is a comma- or semicolon-separated list injected into guest network
 	// configuration by the boot protocol.
 	DNS string `mapstructure:"dns"`
-	// Scope is an optional two-character installation identifier used in host
-	// network namespace names.
+	// Scope is an optional two-character installation identifier used to isolate
+	// host TAP device prefixes.
 	Scope string `mapstructure:"scope"`
 	// CleanupTimeout bounds detached compensation after caller cancellation.
 	CleanupTimeout time.Duration `mapstructure:"cleanup_timeout"`
@@ -131,14 +128,6 @@ type EBPF struct {
 	TAPPoolSize int `mapstructure:"tap_pool_size"`
 	// TAPPoolQueues selects prebuilt total RX/TX queue counts (default 2, 4).
 	TAPPoolQueues []int `mapstructure:"tap_pool_queues"`
-}
-
-// CNI contains host-owned CNI discovery paths.
-type CNI struct {
-	// ConfDir contains .conflist network definitions.
-	ConfDir string `mapstructure:"conf_dir"`
-	// BinDir contains CNI plugin executables.
-	BinDir string `mapstructure:"bin_dir"`
 }
 
 // DNSServers parses and validates the configured guest DNS server list.
@@ -204,7 +193,6 @@ func Default() Config {
 		Snapshots: Snapshots{AccessFlushInterval: 250 * time.Millisecond, AccessBufferSize: 4096},
 		Sandbox:   Sandbox{Ext4Binary: "mkfs.ext4", CleanupTimeout: 10 * time.Second, StopTimeout: types.DefaultStopTimeout, MachineIDSync: true},
 		Network: Network{
-			CNI:  CNI{ConfDir: "/etc/cni/net.d", BinDir: "/opt/cni/bin"},
 			EBPF: EBPF{Subnet: "10.89.0.0/16"},
 			DNS:  "8.8.8.8,1.1.1.1", CleanupTimeout: 30 * time.Second, GuestAgentTimeout: 20 * time.Second,
 		},
@@ -245,9 +233,6 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Sandbox.Ext4Binary) == "" || c.Sandbox.CleanupTimeout <= 0 || c.Sandbox.StopTimeout <= 0 {
 		return errors.New("sandbox requires an ext4 binary and positive cleanup and stop timeouts")
-	}
-	if !filepath.IsAbs(c.Network.CNI.ConfDir) || !filepath.IsAbs(c.Network.CNI.BinDir) {
-		return errors.New("network CNI configuration and binary directories must be absolute")
 	}
 	if c.Network.CleanupTimeout <= 0 || c.Network.GuestAgentTimeout <= 0 {
 		return errors.New("network cleanup and guest agent timeouts must be positive")
@@ -327,8 +312,7 @@ func NewLoader() *Loader {
 		"sandbox.ext4_binary":             defaults.Sandbox.Ext4Binary, "sandbox.cleanup_timeout": defaults.Sandbox.CleanupTimeout,
 		"sandbox.stop_timeout":    defaults.Sandbox.StopTimeout,
 		"sandbox.machine_id_sync": defaults.Sandbox.MachineIDSync,
-		"network.cni.conf_dir":    defaults.Network.CNI.ConfDir, "network.cni.bin_dir": defaults.Network.CNI.BinDir,
-		"network.ebpf.subnet": defaults.Network.EBPF.Subnet, "network.ebpf.pin_dir": defaults.Network.EBPF.PinDir,
+		"network.ebpf.subnet":     defaults.Network.EBPF.Subnet, "network.ebpf.pin_dir": defaults.Network.EBPF.PinDir,
 		"network.ebpf.tap_pool_size":   defaults.Network.EBPF.TAPPoolSize,
 		"network.ebpf.tap_pool_queues": []int{2, 4},
 		"network.dns":                  defaults.Network.DNS, "network.scope": defaults.Network.Scope,

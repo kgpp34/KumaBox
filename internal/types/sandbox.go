@@ -329,11 +329,11 @@ func (c SandboxConfig) SameGuest(other SandboxConfig) bool {
 	return true
 }
 
-// effectiveNetworkBackend preserves compatibility with records and snapshots
-// written before the backend selector existed: empty meant CNI.
+// effectiveNetworkBackend resolves an omitted backend selector to the default
+// host eBPF backend.
 func (c SandboxConfig) effectiveNetworkBackend() NetworkBackend {
 	if c.NetworkBackend == "" {
-		return NetworkBackendCNI
+		return NetworkBackendEBPF
 	}
 	return c.NetworkBackend
 }
