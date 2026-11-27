@@ -105,7 +105,7 @@ func (p *Provider) alias(item lease) string {
 
 func (p *Provider) ownedLink(item lease) (netlink.Link, error) {
 	if item.Epoch == 0 && item.Interface.TAP != p.tapName(item.Sandbox, item.Interface.Index) {
-		saved, err := p.readLease(p.indexPath(item.Sandbox, item.Interface.Index))
+		saved, err := p.readIndexedLease(context.Background(), item.Sandbox, item.Interface.Index)
 		if err != nil {
 			return nil, err
 		}
@@ -437,7 +437,7 @@ func (p *Provider) removeLeases(ctx context.Context, items []lease) error {
 		if err := clearConntrack(item.Interface.HostAddress); err != nil {
 			return err
 		}
-		if err := p.retireLease(item); err != nil {
+		if err := p.retireLeaseContext(ctx, item); err != nil {
 			return err
 		}
 	}
@@ -470,7 +470,7 @@ func (p *Provider) Allocated(ctx context.Context, id types.SandboxID) ([]int, er
 // legacy deterministic names from this installation.
 func (p *Provider) IndexForTAP(id types.SandboxID, name string) (int, bool) {
 	for index := range types.MaxSandboxNICs {
-		if saved, err := p.readLease(p.indexPath(id, index)); err == nil && saved.Sandbox == id && saved.Interface.TAP == name {
+		if saved, err := p.readIndexedLease(context.Background(), id, index); err == nil && saved.Sandbox == id && saved.Interface.TAP == name {
 			return index, true
 		}
 		if p.tapName(id, index) == name {

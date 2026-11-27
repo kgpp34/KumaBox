@@ -205,6 +205,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	tapProvider, err := tap.New(tap.Options{
 		StateDir: tapState, PinDir: pinDir,
 		Subnet: configuration.Network.EBPF.Subnet, TAPPrefix: "kt" + configuration.Network.Scope,
+		Store:    store,
 		PoolSize: configuration.Network.EBPF.TAPPoolSize, PoolQueues: configuration.Network.EBPF.TAPPoolQueues,
 	})
 	if err != nil {

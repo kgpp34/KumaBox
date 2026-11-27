@@ -21,16 +21,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/metadata"
 	"github.com/kumabox/kumabox/internal/types"
 )
 
 // Options configures one installation. Persistent state and bpffs pins are
 // separate: host reboot discards BPF state, while address leases survive it.
 type Options struct {
-	StateDir  string // StateDir owns durable address reservations and TAP identities.
-	PinDir    string // PinDir is a private directory beneath the host bpffs mount.
-	Subnet    string // Subnet contains unique host endpoint addresses, never guest IPs.
-	TAPPrefix string // TAPPrefix separates installations in the host namespace.
+	StateDir  string         // StateDir owns durable address reservations and TAP identities.
+	PinDir    string         // PinDir is a private directory beneath the host bpffs mount.
+	Subnet    string         // Subnet contains unique host endpoint addresses, never guest IPs.
+	TAPPrefix string         // TAPPrefix separates installations in the host namespace.
+	Store     metadata.Store // Optional shared metadata store (SQLite WAL) for atomic IPAM leases.
 	// ReuseDelay quarantines released host addresses past the TCP TIME_WAIT
 	// interval. Zero selects 90 seconds; it never delays ordinary allocation.
 	ReuseDelay time.Duration

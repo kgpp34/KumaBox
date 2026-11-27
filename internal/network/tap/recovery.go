@@ -41,6 +41,13 @@ func (p *Provider) RecoverLeases(ctx context.Context) error {
 	if p.recovery.ready.Load() {
 		return ctx.Err()
 	}
+	if p.options.Store != nil {
+		if err := p.migrateFileLeases(ctx); err != nil {
+			return err
+		}
+		p.recovery.ready.Store(true)
+		return nil
+	}
 	items, err := p.scanLeases(ctx)
 	if err != nil {
 		return err
@@ -98,6 +105,9 @@ func (p *Provider) leases(ctx context.Context, id types.SandboxID) ([]lease, err
 	}
 	if err := p.RecoverLeases(ctx); err != nil {
 		return nil, err
+	}
+	if p.options.Store != nil {
+		return p.indexedLeasesStore(ctx, id)
 	}
 	indexed, err := p.indexedLeases(ctx, id)
 	if err != nil {
