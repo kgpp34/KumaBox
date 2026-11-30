@@ -771,7 +771,7 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	}
 	plan := vmm.RestorePlan{
 		SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy,
-		SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
+		Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
 	}
 	var process vmm.Process
 	if options.SourceDirectory == "" {

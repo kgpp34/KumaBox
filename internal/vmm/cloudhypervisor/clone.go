@@ -90,7 +90,7 @@ func cloneNICID(id types.SandboxID, index int) string {
 
 func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *http.Client, disks []vmm.Disk, cpus uint32) error {
 	for _, disk := range disks {
-		payload, err := cloneDataDiskPayload(disk, cpus)
+		payload, err := cloneDataDiskPayload(disk, cpus, d.effectiveDiskQueueSize())
 		if err != nil {
 			return err
 		}
@@ -101,12 +101,15 @@ func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *h
 	return nil
 }
 
-func cloneDataDiskPayload(disk vmm.Disk, cpus uint32) ([]byte, error) {
+func cloneDataDiskPayload(disk vmm.Disk, cpus uint32, queueSize int) ([]byte, error) {
+	if queueSize <= 0 {
+		queueSize = defaultDiskQueueSize
+	}
 	direct := disk.DirectIO == nil || *disk.DirectIO
 	return json.Marshal(map[string]any{
 		"id": "kumabox-data-" + disk.Serial, "path": disk.Path, "serial": disk.Serial,
 		"image_type": "Raw", "readonly": false, "direct": direct,
-		"sparse": true, "num_queues": cpus, "queue_size": diskQueueSize,
+		"sparse": true, "num_queues": cpus, "queue_size": queueSize,
 	})
 }
 

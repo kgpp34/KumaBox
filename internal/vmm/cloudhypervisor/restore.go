@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
@@ -112,7 +113,9 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
 		return vmm.Process{}, err
 	}
-	scope, err := d.scopes.PrepareRestore(ctx, plan.SandboxID, plan.CPUs, plan.CPUPolicy)
+	scope, err := d.scopes.PrepareRestore(ctx, plan.SandboxID, cgroup.Limits{
+		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, Memory: plan.Memory,
+	})
 	if err != nil {
 		return vmm.Process{}, err
 	}

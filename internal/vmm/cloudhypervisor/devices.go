@@ -70,7 +70,7 @@ func (d *Driver) AddDisk(ctx context.Context, process vmm.Process, spec types.Ex
 	payload, err := json.Marshal(map[string]any{
 		"id": diskID(spec.Name), "path": spec.Path, "serial": spec.Name,
 		"image_type": "Raw", "readonly": spec.ReadOnly, "direct": spec.DirectIO,
-		"sparse": !spec.ReadOnly, "num_queues": spec.Queues, "queue_size": diskQueueSize,
+		"sparse": !spec.ReadOnly, "num_queues": spec.Queues, "queue_size": d.effectiveDiskQueueSize(),
 	})
 	if err != nil {
 		return err

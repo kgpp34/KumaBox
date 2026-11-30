@@ -204,3 +204,33 @@ func TestMachineIDSyncDefaultsAndOverride(t *testing.T) {
 		t.Fatalf("environment policy = %v, %v", configuration.Sandbox.MachineIDSync, err)
 	}
 }
+
+func TestVMMContainmentAndDensityConfigValidation(t *testing.T) {
+	defaults := Default()
+	if defaults.VMM.MemoryOverhead != 256<<20 || defaults.VMM.MaxPIDs != 256 || defaults.VMM.CloudHypervisor.DiskQueueSize != 512 || defaults.VMM.CloudHypervisor.NoWatchdog {
+		t.Fatalf("unexpected VMM defaults = %+v", defaults.VMM)
+	}
+	t.Setenv("KUMABOX_VMM_CGROUP_CPUS", "2-7")
+	t.Setenv("KUMABOX_VMM_MEMORY_OVERHEAD", "-1")
+	t.Setenv("KUMABOX_VMM_MAX_PIDS", "512")
+	t.Setenv("KUMABOX_VMM_CLOUD_HYPERVISOR_NO_WATCHDOG", "true")
+	t.Setenv("KUMABOX_VMM_CLOUD_HYPERVISOR_DISK_QUEUE_SIZE", "128")
+	cfg, err := NewLoader().Load("")
+	if err != nil {
+		t.Fatalf("Load VMM env config: %v", err)
+	}
+	if cfg.VMM.CgroupCPUs != "2-7" || cfg.VMM.MemoryOverhead != -1 || cfg.VMM.MaxPIDs != 512 ||
+		!cfg.VMM.CloudHypervisor.NoWatchdog || cfg.VMM.CloudHypervisor.DiskQueueSize != 128 {
+		t.Fatalf("loaded VMM config = %+v", cfg.VMM)
+	}
+	bad := Default()
+	bad.VMM.CloudHypervisor.DiskQueueSize = 300
+	if err := bad.Validate(); err == nil {
+		t.Fatal("accepted non-power-of-two disk_queue_size")
+	}
+	bad = Default()
+	bad.VMM.CgroupCPUs = "invalid"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("accepted invalid cgroup_cpus")
+	}
+}

@@ -120,6 +120,8 @@ type RestorePlan struct {
 	CPUs uint32
 	// CPUPolicy is the target host policy, never inherited from a snapshot.
 	CPUPolicy types.CPUPolicy
+	// Memory is target guest RAM in bytes for host cgroup memory.max containment.
+	Memory int64
 	// SnapshotDir contains native VMM state with already restored writable disks.
 	SnapshotDir string
 	// MemoryMode selects memory loading independently of source guest shape.

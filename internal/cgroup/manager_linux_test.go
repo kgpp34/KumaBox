@@ -235,7 +235,7 @@ func TestKernelCPUControlsConvergeReusedEmptyScope(t *testing.T) {
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(string(available)), ",")
 	first, _, _ = strings.Cut(first, "-")
-	scope, err := manager.Prepare(t.Context(), id, 2, types.CPUPolicy{CPUSet: first})
+	scope, err := manager.Prepare(t.Context(), id, Limits{CPUs: 2, CPUPolicy: types.CPUPolicy{CPUSet: first}, Memory: 512 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestKernelCPUControlsConvergeReusedEmptyScope(t *testing.T) {
 	}
 	// Lowering quota must first clear old burst credit. Empty placement must
 	// undo the previous CPU assignment, rather than keep a silently pinned VM.
-	scope, err = manager.Prepare(t.Context(), id, 2, types.CPUPolicy{QuotaUS: 75000})
+	scope, err = manager.Prepare(t.Context(), id, Limits{CPUs: 2, CPUPolicy: types.CPUPolicy{QuotaUS: 75000}, Memory: 512 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +268,68 @@ func TestKernelCPUControlsConvergeReusedEmptyScope(t *testing.T) {
 	actual, err := os.ReadFile(filepath.Join(directory, "cpuset.cpus.effective"))
 	if err != nil || string(actual) != string(inherited) {
 		t.Fatalf("effective placement=%q, %v; want %q", actual, err, inherited)
+	}
+}
+
+func TestReconcileFenceSetsAndClearsParentCPUSet(t *testing.T) {
+	rootDir := t.TempDir()
+	parentDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootDir, "cpuset.cpus.effective"), []byte("0-7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentDir, "cpuset.cpus"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileFence(rootDir, parentDir, "2-7"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(parentDir, "cpuset.cpus"))
+	if err != nil || strings.TrimSpace(string(got)) != "2-7" {
+		t.Fatalf("fence = %q, %v; want 2-7", got, err)
+	}
+	if err := reconcileFence(rootDir, parentDir, "0-15"); err == nil {
+		t.Fatal("accepted fence outside host CPUs")
+	}
+	if err := reconcileFence(rootDir, parentDir, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(filepath.Join(parentDir, "cpuset.cpus"))
+	if err != nil || strings.TrimSpace(string(got)) != "" {
+		t.Fatalf("cleared fence = %q, %v; want empty", got, err)
+	}
+}
+
+func TestWriteHostLimitsAppliesAndDisablesMemoryAndPIDs(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"memory.max", "pids.max"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("max"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := activeControllers{memory: true, pids: true}
+	if err := writeHostLimits(dir, Limits{CPUs: 2, Memory: 512 << 20}, Options{}, active); err != nil {
+		t.Fatal(err)
+	}
+	memGot, _ := os.ReadFile(filepath.Join(dir, "memory.max"))
+	pidsGot, _ := os.ReadFile(filepath.Join(dir, "pids.max"))
+	if string(memGot) != "805306368" || string(pidsGot) != "256" {
+		t.Fatalf("default host limits memory=%q pids=%q, want 805306368 / 256", memGot, pidsGot)
+	}
+	// High vCPU count scales pids.max floor automatically.
+	if err := writeHostLimits(dir, Limits{CPUs: 64, Memory: 1 << 30}, Options{MemoryOverhead: 128 << 20, MaxPIDs: 256}, active); err != nil {
+		t.Fatal(err)
+	}
+	pidsGot, _ = os.ReadFile(filepath.Join(dir, "pids.max"))
+	if string(pidsGot) != "576" {
+		t.Fatalf("scaled pids.max = %q, want 576", pidsGot)
+	}
+	// Disabling resets limits back to max on reused scopes even when controllers are not newly requested.
+	if err := writeHostLimits(dir, Limits{CPUs: 2, Memory: 512 << 20}, Options{MemoryOverhead: -1, MaxPIDs: -1}, activeControllers{}); err != nil {
+		t.Fatal(err)
+	}
+	memGot, _ = os.ReadFile(filepath.Join(dir, "memory.max"))
+	pidsGot, _ = os.ReadFile(filepath.Join(dir, "pids.max"))
+	if string(memGot) != "max" || string(pidsGot) != "max" {
+		t.Fatalf("disabled host limits memory=%q pids=%q, want max/max", memGot, pidsGot)
 	}
 }

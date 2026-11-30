@@ -153,19 +153,20 @@ func TestPatchCloneConfigRebindsManagedDataDisk(t *testing.T) {
 
 func TestCloneDataDiskPayloadHonorsDirectIO(t *testing.T) {
 	off := false
-	payload, err := cloneDataDiskPayload(vmm.Disk{Path: "/clone/data-new.raw", Serial: "new", DirectIO: &off}, 2)
+	payload, err := cloneDataDiskPayload(vmm.Disk{Path: "/clone/data-new.raw", Serial: "new", DirectIO: &off}, 2, 128)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var decoded struct {
-		ID     string `json:"id"`
-		Path   string `json:"path"`
-		Direct bool   `json:"direct"`
+		ID        string `json:"id"`
+		Path      string `json:"path"`
+		Direct    bool   `json:"direct"`
+		QueueSize int    `json:"queue_size"`
 	}
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.ID != "kumabox-data-new" || decoded.Path != "/clone/data-new.raw" || decoded.Direct {
+	if decoded.ID != "kumabox-data-new" || decoded.Path != "/clone/data-new.raw" || decoded.Direct || decoded.QueueSize != 128 {
 		t.Fatalf("clone data disk payload = %s", payload)
 	}
 }

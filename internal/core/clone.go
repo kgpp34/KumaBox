@@ -211,7 +211,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	process, err := cloner.Clone(ctx, vmm.ClonePlan{
 		RestorePlan: vmm.RestorePlan{
 			SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy,
-			SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
+			Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
 		}, WritableDisk: liveCOW, COWIOMode: starting.Config.COWIOMode, ImageDisks: imageDisks,
 		DataDisks: dataDisks[:inheritedCount], NewDataDisks: dataDisks[inheritedCount:],
 		Kernel: launch.Kernel, Initrd: launch.Initrd,

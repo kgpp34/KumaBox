@@ -164,8 +164,8 @@ func TestBuildArgsMatchesDirectBootContract(t *testing.T) {
 		"--cpus", fmt.Sprintf("boot=2,max=%d", max(runtime.NumCPU(), 2)),
 		"--memory", "size=1073741824",
 		"--disk",
-		"path=/layers/0.erofs,image_type=raw,num_queues=2,queue_size=512,serial=kumabox-layer0,readonly=on",
-		"path=/layers/1.erofs,image_type=raw,num_queues=2,queue_size=512,serial=kumabox-layer1,readonly=on",
+		"path=/layers/0.erofs,image_type=raw,num_queues=1,queue_size=512,serial=kumabox-layer0,readonly=on",
+		"path=/layers/1.erofs,image_type=raw,num_queues=1,queue_size=512,serial=kumabox-layer1,readonly=on",
 		"path=/sandbox/cow.raw,image_type=raw,num_queues=2,queue_size=512,serial=kumabox-cow,direct=on,sparse=on",
 		"--net",
 		"tap=tap12345678-0,mac=02:00:00:00:00:01,num_queues=4,queue_size=512,offload_tso=on,offload_ufo=on,offload_csum=on",
@@ -241,5 +241,24 @@ func TestMemoryBackingAndBalloonArguments(t *testing.T) {
 				t.Fatalf("balloon arguments: %v", args)
 			}
 		})
+	}
+}
+
+func TestBuildArgsWithNoWatchdogAndCustomDiskQueueSize(t *testing.T) {
+	plan := vmm.LaunchPlan{
+		CPUs: 4, Memory: 512 << 20,
+		Disks: []vmm.Disk{
+			{Path: "/layers/0.erofs", Serial: "kumabox-layer0", ReadOnly: true},
+			{Path: "/sandbox/cow.raw", Serial: vmm.COWSerial},
+		},
+	}
+	args := buildArgsWithOptions(plan, "/api", "/vsock", argsOptions{noWatchdog: true, diskQueueSize: 128})
+	if slices.Contains(args, "--watchdog") {
+		t.Fatalf("no_watchdog still emitted --watchdog: %q", args)
+	}
+	wantRO := "path=/layers/0.erofs,image_type=raw,num_queues=1,queue_size=128,serial=kumabox-layer0,readonly=on"
+	wantRW := "path=/sandbox/cow.raw,image_type=raw,num_queues=4,queue_size=128,serial=kumabox-cow,direct=on,sparse=on"
+	if !slices.Contains(args, wantRO) || !slices.Contains(args, wantRW) {
+		t.Fatalf("disk args = %q", args)
 	}
 }

@@ -9,12 +9,27 @@ import (
 	"github.com/kumabox/kumabox/internal/vmm"
 )
 
-const diskQueueSize = 512
+const defaultDiskQueueSize = 512
 
-// buildArgs renders one direct-boot Cloud Hypervisor command. Disk attachment
-// order remains base-to-top, COW, then data disks; only the initramfs cmdline
-// reverses immutable layers.
+type argsOptions struct {
+	noWatchdog    bool
+	diskQueueSize int
+}
+
+// buildArgs renders one direct-boot Cloud Hypervisor command with default options.
 func buildArgs(plan vmm.LaunchPlan, apiSocket, vsock string) []string {
+	return buildArgsWithOptions(plan, apiSocket, vsock, argsOptions{diskQueueSize: defaultDiskQueueSize})
+}
+
+// buildArgsWithOptions renders one direct-boot Cloud Hypervisor command. Disk
+// attachment order remains base-to-top, COW, then data disks; only the
+// initramfs cmdline reverses immutable layers. Read-only EROFS layers use a
+// single virtio queue to avoid spawning redundant worker threads per layer.
+func buildArgsWithOptions(plan vmm.LaunchPlan, apiSocket, vsock string, opts argsOptions) []string {
+	queueSize := opts.diskQueueSize
+	if queueSize <= 0 {
+		queueSize = defaultDiskQueueSize
+	}
 	maximumCPUs := max(runtime.NumCPU(), int(plan.CPUs))
 	memory := fmt.Sprintf("size=%d", plan.Memory)
 	if plan.SharedMemory {
@@ -33,11 +48,15 @@ func buildArgs(plan vmm.LaunchPlan, apiSocket, vsock string) []string {
 		"--disk",
 	}
 	for _, disk := range plan.Disks {
+		numQueues := plan.CPUs
+		if disk.ReadOnly {
+			numQueues = 1
+		}
 		parts := []string{
 			"path=" + disk.Path,
 			"image_type=raw",
-			fmt.Sprintf("num_queues=%d", plan.CPUs),
-			fmt.Sprintf("queue_size=%d", diskQueueSize),
+			fmt.Sprintf("num_queues=%d", numQueues),
+			fmt.Sprintf("queue_size=%d", queueSize),
 			"serial=" + disk.Serial,
 		}
 		if disk.ReadOnly {
@@ -69,8 +88,10 @@ func buildArgs(plan vmm.LaunchPlan, apiSocket, vsock string) []string {
 		"--initramfs", plan.Initrd,
 		"--cmdline", plan.Cmdline,
 		"--rng", "src=/dev/urandom",
-		"--watchdog",
 	)
+	if !opts.noWatchdog {
+		args = append(args, "--watchdog")
+	}
 	if !plan.NoBalloon {
 		args = append(args, "--balloon", fmt.Sprintf("size=%d,deflate_on_oom=on,free_page_reporting=on", types.DefaultBalloonSize(plan.Memory)))
 	}

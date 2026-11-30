@@ -100,6 +100,13 @@ func cpuRanges(value string) ([]cpuRange, error) {
 	return merged, nil
 }
 
+// ValidateCPUSet checks that value is empty or a valid Linux CPU list without
+// expanding large intervals into memory.
+func ValidateCPUSet(value string) error {
+	_, err := cpuRanges(value)
+	return err
+}
+
 // CPUSetContains reports whether available grants every requested CPU. It
 // compares ranges, so validation remains bounded even for a very large list.
 func CPUSetContains(available, requested string) (bool, error) {

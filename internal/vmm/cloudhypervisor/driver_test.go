@@ -31,21 +31,23 @@ func TestNewUsesConfiguredLifecyclePolicy(t *testing.T) {
 	options := Options{
 		Binary: "custom-vmm", StartupTimeout: 2 * time.Second,
 		StopGrace: 3 * time.Second, AbortGrace: 4 * time.Second,
+		NoWatchdog: true, DiskQueueSize: 128,
 	}
 	driver, err := New(paths, scopes, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if driver.binary != options.Binary || driver.startupTimeout != options.StartupTimeout ||
-		driver.stopGrace != options.StopGrace || driver.abortGrace != options.AbortGrace {
+		driver.stopGrace != options.StopGrace || driver.abortGrace != options.AbortGrace ||
+		driver.noWatchdog != options.NoWatchdog || driver.diskQueueSize != options.DiskQueueSize {
 		t.Fatalf("driver policy = %+v", driver)
 	}
 	defaults, err := New(paths, scopes, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.stopGrace != 35*time.Second {
-		t.Fatalf("default VMM teardown grace = %s", defaults.stopGrace)
+	if defaults.stopGrace != 35*time.Second || defaults.noWatchdog || defaults.diskQueueSize != defaultDiskQueueSize {
+		t.Fatalf("default VMM policy = %+v", defaults)
 	}
 }
 
@@ -56,6 +58,9 @@ func TestNewRejectsInvalidLifecyclePolicy(t *testing.T) {
 	}
 	if _, err := New(vmm.Paths{}, scopes, Options{StartupTimeout: time.Nanosecond}); err == nil {
 		t.Fatal("New() accepted a startup timeout shorter than one probe")
+	}
+	if _, err := New(vmm.Paths{}, scopes, Options{DiskQueueSize: 300}); err == nil {
+		t.Fatal("New() accepted a non-power-of-two disk queue size")
 	}
 }
 
@@ -172,11 +177,11 @@ type cleanupScope struct {
 	removals  int
 }
 
-func (*cleanupScope) Prepare(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error) {
+func (*cleanupScope) Prepare(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error) {
 	return nil, errors.New("not used")
 }
 
-func (*cleanupScope) PrepareRestore(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error) {
+func (*cleanupScope) PrepareRestore(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error) {
 	return nil, errors.New("not used")
 }
 

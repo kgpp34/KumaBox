@@ -16,12 +16,12 @@ func unsupported() error {
 }
 
 // Prepare rejects VMM launch on non-Linux development hosts.
-func (*Manager) Prepare(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error) {
+func (*Manager) Prepare(context.Context, types.SandboxID, Limits) (*os.File, error) {
 	return nil, unsupported()
 }
 
 // PrepareRestore rejects snapshot provisioning on non-Linux hosts.
-func (*Manager) PrepareRestore(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error) {
+func (*Manager) PrepareRestore(context.Context, types.SandboxID, Limits) (*os.File, error) {
 	return nil, unsupported()
 }
 

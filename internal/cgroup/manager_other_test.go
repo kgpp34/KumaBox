@@ -15,8 +15,8 @@ func TestManagerOperationsRequireLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := types.SandboxID("123e4567-e89b-42d3-a456-426614174000")
-	_, prepareErr := manager.Prepare(t.Context(), id, 2, types.CPUPolicy{})
-	_, restoreErr := manager.PrepareRestore(t.Context(), id, 2, types.CPUPolicy{})
+	_, prepareErr := manager.Prepare(t.Context(), id, Limits{CPUs: 2})
+	_, restoreErr := manager.PrepareRestore(t.Context(), id, Limits{CPUs: 2})
 	limitErr := manager.ApplyLimit(t.Context(), id, 2, types.CPUPolicy{})
 	_, pidsErr := manager.PIDs(id)
 	removeErr := manager.Remove(t.Context(), id)

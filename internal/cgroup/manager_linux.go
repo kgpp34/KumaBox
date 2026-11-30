@@ -40,29 +40,36 @@ func writeControl(directory, name, value string) error {
 	return nil
 }
 
-// Prepare creates or converges a CPU-controlled leaf and opens it for
+// Prepare creates or converges a controlled leaf and opens it for
 // CLONE_INTO_CGROUP. Reusing an empty leaf makes interrupted starts retryable.
-func (m *Manager) Prepare(ctx context.Context, id types.SandboxID, cpus uint32, policy types.CPUPolicy) (*os.File, error) {
-	return m.prepare(ctx, id, cpus, policy, false)
+func (m *Manager) Prepare(ctx context.Context, id types.SandboxID, limits Limits) (*os.File, error) {
+	return m.prepare(ctx, id, limits, false)
 }
 
 // PrepareRestore leaves CPU bandwidth unlimited while a paused VM loads its
 // snapshot. The caller must ApplyLimit before resuming any guest execution.
-func (m *Manager) PrepareRestore(ctx context.Context, id types.SandboxID, cpus uint32, policy types.CPUPolicy) (*os.File, error) {
-	return m.prepare(ctx, id, cpus, policy, true)
+func (m *Manager) PrepareRestore(ctx context.Context, id types.SandboxID, limits Limits) (*os.File, error) {
+	return m.prepare(ctx, id, limits, true)
 }
 
-func (m *Manager) prepare(ctx context.Context, id types.SandboxID, cpus uint32, policy types.CPUPolicy, restoring bool) (*os.File, error) {
+func (m *Manager) prepare(ctx context.Context, id types.SandboxID, limits Limits, restoring bool) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if m == nil || m.parent == "" {
 		return nil, errors.New("cgroup manager is not configured")
 	}
-	if _, err := policy.Resolve(cpus); err != nil {
+	if _, err := limits.CPUPolicy.Resolve(limits.CPUs); err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
-	if err := enableCPUHierarchy(m.parent, policy.CPUSet != ""); err != nil {
+	wantMemory := m.options.MemoryOverhead >= 0 && limits.Memory > 0
+	wantPIDs := m.options.MaxPIDs >= 0
+	needCPUSet := m.options.CPUFence != "" || limits.CPUPolicy.CPUSet != ""
+	active, err := enableHierarchy(m.parent, needCPUSet, wantMemory, wantPIDs)
+	if err != nil {
+		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
+	}
+	if err := reconcileFence(Root, m.parent, m.options.CPUFence); err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
 	}
 	directory, err := m.scopeDir(id)
@@ -72,10 +79,13 @@ func (m *Manager) prepare(ctx context.Context, id types.SandboxID, cpus uint32, 
 	if err := os.Mkdir(directory, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("create cgroup scope: %w", err)
 	}
-	if err := placeCPUs(m.parent, directory, policy.CPUSet); err != nil {
+	if err := placeCPUs(m.parent, directory, limits.CPUPolicy.CPUSet); err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
 	}
-	if err := writeCPULimits(directory, cpus, policy, restoring); err != nil {
+	if err := writeCPULimits(directory, limits.CPUs, limits.CPUPolicy, restoring); err != nil {
+		return nil, err
+	}
+	if err := writeHostLimits(directory, limits, m.options, active); err != nil {
 		return nil, err
 	}
 	scope, err := os.Open(directory) //nolint:gosec // directory derives from fixed parent and validated UUID
@@ -232,41 +242,136 @@ func (m *Manager) Remove(ctx context.Context, id types.SandboxID) error {
 	}
 }
 
-// enableCPUHierarchy enables delegation at root and at the KumaBox parent.
-func enableCPUHierarchy(parent string, placement bool) error {
+type activeControllers struct {
+	memory bool
+	pids   bool
+}
+
+// reconcileFence converges the parent slice's cpuset.cpus to the configured
+// host control-plane fence. An empty fence clears any stale parent restriction.
+func reconcileFence(rootDir, parent, fence string) error {
+	path := filepath.Join(parent, "cpuset.cpus")
+	currentBytes, readErr := os.ReadFile(path) //nolint:gosec // managed cgroup parent
+	if fence == "" {
+		if readErr == nil && strings.TrimSpace(string(currentBytes)) != "" {
+			return writeControl(parent, "cpuset.cpus", "\n")
+		}
+		return nil
+	}
+	available, err := os.ReadFile(filepath.Join(rootDir, "cpuset.cpus.effective")) //nolint:gosec // unified cgroup root
+	if err != nil {
+		return fmt.Errorf("read root cpuset: %w", err)
+	}
+	contains, err := types.CPUSetContains(strings.TrimSpace(string(available)), fence)
+	if err != nil || !contains {
+		return fmt.Errorf("cgroup CPU fence %q is outside host CPUs %q: %w", fence, strings.TrimSpace(string(available)), errors.Join(err, errors.New("unavailable CPU fence")))
+	}
+	if readErr == nil && strings.TrimSpace(string(currentBytes)) == fence {
+		return nil
+	}
+	return writeControl(parent, "cpuset.cpus", fence)
+}
+
+// writeHostLimits applies memory.max and pids.max bounds to contain VMM
+// memory leaks and runaway thread creation without harming normal guests.
+// Existing control files on reused scopes are reset to "max" when disabled.
+func writeHostLimits(directory string, limits Limits, options Options, active activeControllers) error {
+	memPath := filepath.Join(directory, "memory.max")
+	if _, err := os.Stat(memPath); err == nil {
+		if active.memory && options.MemoryOverhead >= 0 && limits.Memory > 0 {
+			overhead := options.MemoryOverhead
+			if overhead == 0 {
+				overhead = DefaultMemoryOverhead
+			}
+			maxBytes := limits.Memory + overhead
+			if maxBytes <= limits.Memory {
+				return errors.New("cgroup memory.max budget overflows int64")
+			}
+			if err := writeControl(directory, "memory.max", strconv.FormatInt(maxBytes, 10)); err != nil {
+				return err
+			}
+		} else if err := writeControl(directory, "memory.max", "max"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	pidsPath := filepath.Join(directory, "pids.max")
+	if _, err := os.Stat(pidsPath); err == nil {
+		if active.pids && options.MaxPIDs >= 0 {
+			floor := options.MaxPIDs
+			if floor == 0 {
+				floor = DefaultMaxPIDs
+			}
+			scaled := max(floor, int64(limits.CPUs)*8+64)
+			if err := writeControl(directory, "pids.max", strconv.FormatInt(scaled, 10)); err != nil {
+				return err
+			}
+		} else if err := writeControl(directory, "pids.max", "max"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// enableHierarchy enables cpu (and cpuset when requested) strictly, and
+// delegates memory and pids best-effort whenever the host kernel permits them.
+func enableHierarchy(parent string, placement, wantMemory, wantPIDs bool) (activeControllers, error) {
 	controllers, err := os.ReadFile(filepath.Join(Root, "cgroup.controllers"))
 	if err != nil {
-		return fmt.Errorf("cgroup v2 is unavailable: %w", err)
+		return activeControllers{}, fmt.Errorf("cgroup v2 is unavailable: %w", err)
 	}
-	if !slices.Contains(strings.Fields(string(controllers)), "cpu") {
-		return errors.New("cgroup v2 CPU controller is unavailable")
+	available := strings.Fields(string(controllers))
+	if !slices.Contains(available, "cpu") {
+		return activeControllers{}, errors.New("cgroup v2 CPU controller is unavailable")
 	}
-	wanted := []string{"cpu"}
+	required := []string{"cpu"}
 	if placement {
-		if !slices.Contains(strings.Fields(string(controllers)), "cpuset") {
-			return errors.New("cgroup v2 cpuset controller is unavailable")
+		if !slices.Contains(available, "cpuset") {
+			return activeControllers{}, errors.New("cgroup v2 cpuset controller is unavailable")
 		}
-		wanted = append(wanted, "cpuset")
+		required = append(required, "cpuset")
+	}
+	active := activeControllers{
+		memory: wantMemory && slices.Contains(available, "memory"),
+		pids:   wantPIDs && slices.Contains(available, "pids"),
 	}
 	relative, err := filepath.Rel(Root, parent)
 	if err != nil {
-		return err
+		return activeControllers{}, err
+	}
+	enableLevel := func(dir string) error {
+		if err := enableControllers(dir, required); err != nil {
+			return err
+		}
+		if active.memory && enableControllers(dir, []string{"memory"}) != nil {
+			active.memory = false
+		}
+		if active.pids && enableControllers(dir, []string{"pids"}) != nil {
+			active.pids = false
+		}
+		return nil
 	}
 	current := Root
 	for element := range strings.SplitSeq(relative, string(filepath.Separator)) {
-		if err := enableCPU(current, wanted); err != nil {
-			return err
+		if err := enableLevel(current); err != nil {
+			return activeControllers{}, err
 		}
 		current = filepath.Join(current, element)
 		if err := os.Mkdir(current, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("create cgroup parent %s: %w", current, err)
+			return activeControllers{}, fmt.Errorf("create cgroup parent %s: %w", current, err)
 		}
 	}
-	return enableCPU(current, wanted)
+	if err := enableLevel(current); err != nil {
+		return activeControllers{}, err
+	}
+	return active, nil
 }
 
-// enableCPU avoids hierarchy-wide writes once the controller is active.
-func enableCPU(directory string, wanted []string) error {
+// enableControllers avoids hierarchy-wide writes once the controllers are active.
+func enableControllers(directory string, wanted []string) error {
 	path := filepath.Join(directory, "cgroup.subtree_control")
 	raw, err := os.ReadFile(path) //nolint:gosec // fixed control name under a validated cgroup hierarchy
 	if err != nil {

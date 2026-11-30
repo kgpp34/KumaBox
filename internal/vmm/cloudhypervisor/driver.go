@@ -46,8 +46,8 @@ var errProcessIdentityPending = errors.New("VMM process command line is not yet 
 
 // scopeManager is the cgroup capability consumed by this process adapter.
 type scopeManager interface {
-	Prepare(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error)
-	PrepareRestore(context.Context, types.SandboxID, uint32, types.CPUPolicy) (*os.File, error)
+	Prepare(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error)
+	PrepareRestore(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error)
 	ApplyLimit(context.Context, types.SandboxID, uint32, types.CPUPolicy) error
 	PIDs(types.SandboxID) ([]int, error)
 	Remove(context.Context, types.SandboxID) error
@@ -63,6 +63,10 @@ type Options struct {
 	StopGrace time.Duration
 	// AbortGrace bounds termination after a failed launch.
 	AbortGrace time.Duration
+	// NoWatchdog omits --watchdog to save one guest timer and monitor device.
+	NoWatchdog bool
+	// DiskQueueSize sets virtio-blk queue_size; zero selects 512.
+	DiskQueueSize int
 }
 
 // Driver launches and observes Cloud Hypervisor processes.
@@ -79,6 +83,10 @@ type Driver struct {
 	stopGrace time.Duration
 	// abortGrace bounds cleanup of a launch that never committed Running.
 	abortGrace time.Duration
+	// noWatchdog omits --watchdog when launching new VMs.
+	noWatchdog bool
+	// diskQueueSize configures virtio-blk queue_size for launched VMs.
+	diskQueueSize int
 	// memorySupport caches successful capability probes for this driver's fixed
 	// monitor binary. Failed or canceled probes must remain retryable.
 	memorySupportMu    sync.Mutex
@@ -108,17 +116,31 @@ func New(paths vmm.Paths, scopes *cgroup.Manager, options Options) (*Driver, err
 	if options.AbortGrace == 0 {
 		options.AbortGrace = 3 * time.Second
 	}
+	if options.DiskQueueSize == 0 {
+		options.DiskQueueSize = defaultDiskQueueSize
+	}
+	if options.DiskQueueSize < 16 || options.DiskQueueSize > 1024 || options.DiskQueueSize&(options.DiskQueueSize-1) != 0 {
+		return nil, fmt.Errorf("cloud hypervisor disk queue size %d must be a power of two in [16, 1024]", options.DiskQueueSize)
+	}
 	if options.StartupTimeout < probeInterval || options.StopGrace <= 0 || options.AbortGrace <= 0 {
 		return nil, errors.New("cloud hypervisor lifecycle timeouts must be positive and startup must cover one probe interval")
 	}
 	return &Driver{
 		paths: paths, scopes: scopes, binary: options.Binary,
 		startupTimeout: options.StartupTimeout, stopGrace: options.StopGrace, abortGrace: options.AbortGrace,
+		noWatchdog: options.NoWatchdog, diskQueueSize: options.DiskQueueSize,
 	}, nil
 }
 
 // Type returns the durable backend identity stored with every owned sandbox.
 func (*Driver) Type() types.VMMType { return types.VMMCloudHypervisor }
+
+func (d *Driver) effectiveDiskQueueSize() int {
+	if d != nil && d.diskQueueSize > 0 {
+		return d.diskQueueSize
+	}
+	return defaultDiskQueueSize
+}
 
 // Preflight checks Linux/KVM and the configured binary before Starting is committed.
 func (d *Driver) Preflight() error {
@@ -172,12 +194,17 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 	}()
 	apiSocket, _ := d.paths.APISocket(plan.SandboxID)
 	vsock, _ := d.paths.Vsock(plan.SandboxID)
-	args := buildArgs(plan, apiSocket, vsock)
+	args := buildArgsWithOptions(plan, apiSocket, vsock, argsOptions{
+		noWatchdog:    d.noWatchdog,
+		diskQueueSize: d.diskQueueSize,
+	})
 	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
 		return vmm.Process{}, err
 	}
 
-	scope, err := d.scopes.Prepare(ctx, plan.SandboxID, plan.CPUs, plan.CPUPolicy)
+	scope, err := d.scopes.Prepare(ctx, plan.SandboxID, cgroup.Limits{
+		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, Memory: plan.Memory,
+	})
 	if err != nil {
 		return vmm.Process{}, err
 	}

@@ -164,6 +164,14 @@ type VMM struct {
 	Default types.VMMType `mapstructure:"default"`
 	// CgroupParent contains per-sandbox VMM scopes.
 	CgroupParent string `mapstructure:"cgroup_parent"`
+	// CgroupCPUs optionally fences the parent cgroup slice to a host CPU list,
+	// leaving the remaining cores reserved for the host control plane.
+	CgroupCPUs string `mapstructure:"cgroup_cpus"`
+	// MemoryOverhead is host cgroup memory.max headroom above guest RAM in bytes
+	// (0 uses the 256MiB default; -1 disables memory.max containment).
+	MemoryOverhead int64 `mapstructure:"memory_overhead"`
+	// MaxPIDs is the minimum per-sandbox cgroup pids.max cap (0 uses 256; -1 disables).
+	MaxPIDs int64 `mapstructure:"max_pids"`
 	// CloudHypervisor configures the Cloud Hypervisor adapter.
 	CloudHypervisor CloudHypervisor `mapstructure:"cloud_hypervisor"`
 }
@@ -178,6 +186,10 @@ type CloudHypervisor struct {
 	StopGrace time.Duration `mapstructure:"stop_grace"`
 	// AbortGrace bounds failed-launch process termination.
 	AbortGrace time.Duration `mapstructure:"abort_grace"`
+	// NoWatchdog omits --watchdog to avoid periodic idle wakeups in dense fleets.
+	NoWatchdog bool `mapstructure:"no_watchdog"`
+	// DiskQueueSize sets the virtio-blk ring depth (power of two in 16..1024; 0 uses 512).
+	DiskQueueSize int `mapstructure:"disk_queue_size"`
 }
 
 // Default returns the operational defaults used when no higher-precedence
@@ -198,9 +210,11 @@ func Default() Config {
 		},
 		VMM: VMM{
 			Default: types.VMMCloudHypervisor, CgroupParent: "/sys/fs/cgroup/kumabox.slice",
+			MemoryOverhead: 256 << 20, MaxPIDs: 256,
 			CloudHypervisor: CloudHypervisor{
 				Binary: "cloud-hypervisor", StartupTimeout: 10 * time.Second,
 				StopGrace: 35 * time.Second, AbortGrace: 3 * time.Second,
+				DiskQueueSize: 512,
 			},
 		},
 	}
@@ -276,10 +290,22 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.VMM.CgroupParent) == "" {
 		return errors.New("vmm cgroup parent must not be empty")
 	}
+	if err := types.ValidateCPUSet(c.VMM.CgroupCPUs); err != nil {
+		return fmt.Errorf("vmm cgroup_cpus: %w", err)
+	}
+	if c.VMM.MemoryOverhead < -1 {
+		return errors.New("vmm memory_overhead must be -1 (disabled), 0 (default), or positive")
+	}
+	if c.VMM.MaxPIDs < -1 {
+		return errors.New("vmm max_pids must be -1 (disabled), 0 (default), or positive")
+	}
 	cloudHypervisor := c.VMM.CloudHypervisor
 	if strings.TrimSpace(cloudHypervisor.Binary) == "" || cloudHypervisor.StartupTimeout <= 0 ||
 		cloudHypervisor.StopGrace <= 0 || cloudHypervisor.AbortGrace <= 0 {
 		return errors.New("cloud hypervisor binary and lifecycle timeouts must be positive")
+	}
+	if cloudHypervisor.DiskQueueSize != 0 && (cloudHypervisor.DiskQueueSize < 16 || cloudHypervisor.DiskQueueSize > 1024 || cloudHypervisor.DiskQueueSize&(cloudHypervisor.DiskQueueSize-1) != 0) {
+		return errors.New("cloud hypervisor disk_queue_size must be a power of two between 16 and 1024")
 	}
 	return nil
 }
@@ -318,10 +344,13 @@ func NewLoader() *Loader {
 		"network.dns":                  defaults.Network.DNS, "network.scope": defaults.Network.Scope,
 		"network.cleanup_timeout": defaults.Network.CleanupTimeout, "network.guest_agent_timeout": defaults.Network.GuestAgentTimeout,
 		"vmm.default": defaults.VMM.Default, "vmm.cgroup_parent": defaults.VMM.CgroupParent,
+		"vmm.cgroup_cpus": defaults.VMM.CgroupCPUs, "vmm.memory_overhead": defaults.VMM.MemoryOverhead, "vmm.max_pids": defaults.VMM.MaxPIDs,
 		"vmm.cloud_hypervisor.binary":          defaults.VMM.CloudHypervisor.Binary,
 		"vmm.cloud_hypervisor.startup_timeout": defaults.VMM.CloudHypervisor.StartupTimeout,
 		"vmm.cloud_hypervisor.stop_grace":      defaults.VMM.CloudHypervisor.StopGrace,
 		"vmm.cloud_hypervisor.abort_grace":     defaults.VMM.CloudHypervisor.AbortGrace,
+		"vmm.cloud_hypervisor.no_watchdog":     defaults.VMM.CloudHypervisor.NoWatchdog,
+		"vmm.cloud_hypervisor.disk_queue_size": defaults.VMM.CloudHypervisor.DiskQueueSize,
 	} {
 		resolver.SetDefault(key, value)
 	}
