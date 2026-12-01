@@ -21,9 +21,9 @@ snapshots on a single host, through a CLI and HTTP API.
 | Sandboxes | Create, run, start, stop and remove; configure CPU, memory and storage; query state and logs. |
 | Guest operations | Execute commands, manage background processes, transfer files, attach a console and forward ports. |
 | Snapshots | Save, restore, clone and hibernate; export and import snapshots for transfer between compatible hosts. |
-| Networking | TAP/eBPF networking with fixed guest identity and reusable TAP devices; CNI and Linux bridge backends. |
+| Networking | TAP/eBPF networking (default) with fixed guest identity, SQLite WAL IPAM leases and optional TAP pooling; Linux bridge backend. |
 | Storage and devices | Persistent writable root disks, data disks, virtio-fs directory sharing and VFIO PCI passthrough. |
-| Resources | cgroup controls, hugepages, KSM and memory ballooning. |
+| Resources | cgroup v2 CPU/memory/PIDs containment with optional parent CPU fence, hugepages, KSM and memory ballooning. |
 
 ## Benchmarks
 

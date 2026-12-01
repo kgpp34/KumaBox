@@ -36,7 +36,7 @@ type Config struct {
 	Snapshots Snapshots `mapstructure:"snapshots"`
 	// Sandbox controls writable disk preparation and compensation.
 	Sandbox Sandbox `mapstructure:"sandbox"`
-	// Network controls host CNI discovery and lifecycle recovery.
+	// Network controls host TAP/eBPF and bridge networking policy.
 	Network Network `mapstructure:"network"`
 	// VMM selects and configures process backends.
 	VMM VMM `mapstructure:"vmm"`

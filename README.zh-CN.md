@@ -21,9 +21,9 @@ KumaBox 基于 KVM 和 Cloud Hypervisor，在独立的 microVM 中运行 Agent �
 | 沙箱 | 创建、运行、启动、停止和删除，配置 CPU、内存和磁盘，查询状态与日志。 |
 | Guest 操作 | 执行命令，管理后台进程，传输文件，连接控制台，转发端口。 |
 | 快照 | 保存、恢复、克隆和休眠，导出和导入快照，在兼容主机之间传输。 |
-| 网络 | 固定 guest 身份的 TAP/eBPF 网络与 TAP 复用，以及 CNI 和 Linux bridge 后端。 |
+| 网络 | 固定 guest 身份的 TAP/eBPF 网络（默认，SQLite WAL IPAM 租约与可选 TAP 池）以及 Linux bridge 后端。 |
 | 存储与设备 | 持久化可写根盘、数据盘、virtio-fs 目录共享和 VFIO PCI 设备直通。 |
-| 资源控制 | cgroup、大页、KSM 和内存 balloon。 |
+| 资源控制 | cgroup v2 CPU/内存/PID 限额与可选控制面 CPU 围栏、大页、KSM 和内存 balloon。 |
 
 ## 性能基准
 

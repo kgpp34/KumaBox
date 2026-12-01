@@ -1,27 +1,34 @@
 # Host networking helpers
 
-KumaBox's default CNI networking needs one host-level MASQUERADE rule; the
-optional direct-bridge mode needs a bridge and (by default) DHCP. These scripts
-make both paths reproducible.
+KumaBox's default TAP/eBPF networking needs `/sys/fs/bpf`, IPv4 forwarding, and
+shared host-level FORWARD/MASQUERADE rules; the optional direct-bridge mode
+needs a Linux bridge and (by default) DHCP. These scripts make both paths
+reproducible.
 
 ## `kumabox-check.sh`
 
 ```bash
 sudo kumabox-check.sh              # read-only checks
-sudo kumabox-check.sh --fix        # fix dirs/sysctl/iptables/CNI config
-sudo kumabox-check.sh --upgrade    # also install CH/CNI dependencies
+sudo kumabox-check.sh --fix        # fix dirs/sysctl/bpf/eBPF NAT rules
+sudo kumabox-check.sh --upgrade    # also install/upgrade Cloud Hypervisor
 ```
 
-`--fix` generates a CNI conflist with `"ipMasq": false` and installs
-`kumabox-masquerade.service` plus one host rule:
+`--fix` creates managed directories, enables IPv4 forwarding, mounts
+`/sys/fs/bpf` if needed, and runs `kumabox-ebpf setup` to install the shared
+host-level forwarding and `--random-fully` MASQUERADE rules for the eBPF subnet
+(default `10.89.0.0/16`, TAP prefix `kt`).
 
-```text
-ip saddr <sandbox-subnet> ip daddr != <sandbox-subnet> masquerade
+## `kumabox-ebpf.sh`
+
+```bash
+sudo kumabox-ebpf.sh setup [SUBNET] [TAP_PREFIX]   # default: 10.89.0.0/16 kt
+sudo kumabox-ebpf.sh check [SUBNET] [TAP_PREFIX]
+sudo kumabox-ebpf.sh remove [SUBNET] [TAP_PREFIX]
 ```
 
-This replaces the CNI bridge plugin's per-sandbox masquerade rules. Drain old
-sandboxes before switching an existing host, and clean any leftover
-`inet cni_plugins_masquerade` table manually.
+Per-sandbox address translation and isolation run in TC eBPF programs attached
+directly to host TAP devices (no per-sandbox netns, veth, or firewall rules).
+IPAM leases are stored atomically in KumaBox's SQLite WAL metadata database.
 
 ## `kumabox-bridge.sh`
 
@@ -55,7 +62,7 @@ uses KumaBox's deterministic lease directory under
 
 ## Live resize
 
-Both CNI and bridge modes support:
+Both TAP/eBPF and bridge modes support:
 
 ```bash
 sudo kumabox net SANDBOX --nics N
