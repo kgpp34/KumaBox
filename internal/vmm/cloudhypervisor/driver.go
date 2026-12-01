@@ -233,7 +233,7 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
-	if err := d.WaitReady(ctx, result); err != nil {
+	if err := d.waitReadyWithExit(ctx, result, exited); err != nil {
 		return result, withProcessExit(err, exited)
 	}
 	return result, nil
@@ -313,7 +313,11 @@ func (d *Driver) Observe(ctx context.Context, id types.SandboxID, generation uin
 // observeProcess maps a live VMM's API response to lifecycle state. A 404 is a
 // normal pre-create state, while other API failures remain actionable errors.
 func (d *Driver) observeProcess(ctx context.Context, process vmm.Process) (vmm.Observation, error) {
-	info, err := d.queryInfo(ctx, process.APISocket)
+	return d.observeProcessWithClient(ctx, process, nil)
+}
+
+func (d *Driver) observeProcessWithClient(ctx context.Context, process vmm.Process, client *http.Client) (vmm.Observation, error) {
+	info, err := d.queryInfoWithClient(ctx, process.APISocket, client, probeTimeout)
 	if err != nil {
 		if socketUnavailable(err) || errors.Is(err, errVMNotCreated) {
 			return vmm.Observation{State: vmm.ProcessStarting, Process: process}, nil
@@ -339,6 +343,10 @@ func (d *Driver) WaitReady(ctx context.Context, process vmm.Process) error {
 	return waitReady(ctx, process, d.startupTimeout, d.Observe)
 }
 
+func (d *Driver) waitReadyWithExit(ctx context.Context, process vmm.Process, exited <-chan error) error {
+	return waitReadyWithExit(ctx, process, d.startupTimeout, exited, d.Observe)
+}
+
 // waitReady owns readiness policy independently of process and HTTP adapters,
 // making early exit, identity changes, cancellation, and timeout directly
 // testable at the policy boundary.
@@ -346,6 +354,16 @@ func waitReady(
 	ctx context.Context,
 	process vmm.Process,
 	timeout time.Duration,
+	observe func(context.Context, types.SandboxID, uint64) (vmm.Observation, error),
+) error {
+	return waitReadyWithExit(ctx, process, timeout, nil, observe)
+}
+
+func waitReadyWithExit(
+	ctx context.Context,
+	process vmm.Process,
+	timeout time.Duration,
+	exited <-chan error,
 	observe func(context.Context, types.SandboxID, uint64) (vmm.Observation, error),
 ) error {
 	deadline := time.NewTimer(timeout)
@@ -369,6 +387,12 @@ func waitReady(
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case exitErr := <-exited:
+			base := errdefs.New(errdefs.ClassUnavailable, errdefs.CodeArtifactUnavailable, errors.New("cloud-hypervisor exited before reaching Running; inspect vmm.log"))
+			if exitErr == nil {
+				return errors.Join(base, errors.New("cloud-hypervisor exited with status 0"))
+			}
+			return errors.Join(base, fmt.Errorf("cloud-hypervisor process: %w", exitErr))
 		case <-deadline.C:
 			return errdefs.New(errdefs.ClassUnavailable, errdefs.CodeArtifactUnavailable, errors.New("timed out waiting for Cloud Hypervisor vm.info Running"))
 		case <-ticker.C:
@@ -578,6 +602,10 @@ func (d *Driver) queryInfo(ctx context.Context, socket string) (vmInfo, error) {
 
 // queryInfoTimeout allows recovery to drain an earlier monitor operation.
 func (d *Driver) queryInfoTimeout(ctx context.Context, socket string, timeout time.Duration) (vmInfo, error) {
+	return d.queryInfoWithClient(ctx, socket, nil, timeout)
+}
+
+func (d *Driver) queryInfoWithClient(ctx context.Context, socket string, client *http.Client, timeout time.Duration) (vmInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	release, err := d.acquireAPI(ctx, socket)
@@ -585,12 +613,15 @@ func (d *Driver) queryInfoTimeout(ctx context.Context, socket string, timeout ti
 		return vmInfo{}, err
 	}
 	defer release()
-	client, closeClient, err := unixAPIClient(socket)
-	if err != nil {
-		return vmInfo{}, err
+	if client == nil {
+		var closeClient func()
+		client, closeClient, err = unixAPIClient(socket)
+		if err != nil {
+			return vmInfo{}, err
+		}
+		defer closeClient()
+		client.Timeout = timeout
 	}
-	defer closeClient()
-	client.Timeout = timeout
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/v1/vm.info", nil)
 	if err != nil {
 		return vmInfo{}, err

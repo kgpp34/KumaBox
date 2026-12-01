@@ -144,10 +144,16 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err := d.waitAPISocket(ctx, result, exited); err != nil {
 		return result, err
 	}
-	if err := d.loadAndResume(ctx, plan, apiSocket, memoryMode, beforeResume); err != nil {
+	client, closeClient, err := unixAPIClient(apiSocket)
+	if err != nil {
+		return result, withProcessExit(fmt.Errorf("connect cloud-hypervisor restore socket: %w", err), exited)
+	}
+	defer closeClient()
+	client.Timeout = 0
+	if err := d.loadAndResumeWithClient(ctx, plan, apiSocket, client, memoryMode, beforeResume); err != nil {
 		return result, withProcessExit(err, exited)
 	}
-	if err := d.WaitReady(ctx, result); err != nil {
+	if err := d.waitReadyWithClient(ctx, result, client, exited); err != nil {
 		return result, withProcessExit(err, exited)
 	}
 	return result, nil
@@ -160,16 +166,20 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 //	load memory -> rebind devices -> apply CPU limit -> resume
 //	                any failure leaves the VM paused for launch cleanup
 func (d *Driver) loadAndResume(ctx context.Context, plan vmm.RestorePlan, apiSocket, memoryMode string, beforeResume func(context.Context, *http.Client) error) error {
-	payload, err := restorePayload(plan.SnapshotDir, memoryMode)
-	if err != nil {
-		return err
-	}
 	client, closeClient, err := unixAPIClient(apiSocket)
 	if err != nil {
 		return fmt.Errorf("connect cloud-hypervisor restore socket: %w", err)
 	}
 	defer closeClient()
 	client.Timeout = 0
+	return d.loadAndResumeWithClient(ctx, plan, apiSocket, client, memoryMode, beforeResume)
+}
+
+func (d *Driver) loadAndResumeWithClient(ctx context.Context, plan vmm.RestorePlan, apiSocket string, client *http.Client, memoryMode string, beforeResume func(context.Context, *http.Client) error) error {
+	payload, err := restorePayload(plan.SnapshotDir, memoryMode)
+	if err != nil {
+		return err
+	}
 	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.restore", payload, snapshotTimeout); err != nil {
 		return fmt.Errorf("restore cloud-hypervisor state: %w", err)
 	}
@@ -185,6 +195,28 @@ func (d *Driver) loadAndResume(ctx context.Context, plan vmm.RestorePlan, apiSoc
 		return fmt.Errorf("resume restored cloud-hypervisor: %w", err)
 	}
 	return nil
+}
+
+// waitReadyWithClient reuses the restore keep-alive HTTP client for vm.info and
+// verifies exact process identity once the monitor reports Running.
+func (d *Driver) waitReadyWithClient(ctx context.Context, process vmm.Process, client *http.Client, exited <-chan error) error {
+	return waitReadyWithExit(ctx, process, d.startupTimeout, exited, func(ctx context.Context, _ types.SandboxID, _ uint64) (vmm.Observation, error) {
+		observation, err := d.observeProcessWithClient(ctx, process, client)
+		if err != nil || observation.State != vmm.ProcessRunning {
+			return observation, err
+		}
+		alive, err := verifyProcess(process)
+		if errors.Is(err, errProcessIdentityPending) {
+			return vmm.Observation{State: vmm.ProcessStarting, Process: process}, nil
+		}
+		if err != nil {
+			return vmm.Observation{}, err
+		}
+		if !alive {
+			return vmm.Observation{State: vmm.ProcessAbsent}, nil
+		}
+		return observation, nil
+	})
 }
 
 func restorePayload(directory, memoryMode string) ([]byte, error) {

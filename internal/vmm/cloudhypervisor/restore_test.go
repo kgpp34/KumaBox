@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,5 +163,77 @@ func TestWaitAPISocketReturnsImmediatelyWhenProcessExits(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatalf("waitAPISocket waited %s after child exit", time.Since(start))
+	}
+}
+
+func TestWaitReadyWithExitReturnsImmediatelyWhenProcessExits(t *testing.T) {
+	exited := make(chan error, 1)
+	exited <- errors.New("signal: killed")
+	process := vmm.Process{SandboxID: "123e4567-e89b-42d3-a456-426614174000", Generation: 2}
+	start := time.Now()
+	err := waitReadyWithExit(t.Context(), process, 5*time.Second, exited, func(context.Context, types.SandboxID, uint64) (vmm.Observation, error) {
+		return vmm.Observation{State: vmm.ProcessStarting, Process: process}, nil
+	})
+	if err == nil {
+		t.Fatal("waitReadyWithExit succeeded after child exit")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("waitReadyWithExit waited %s after child exit", time.Since(start))
+	}
+}
+
+func TestRestoreReusesSingleClientThroughVMInfo(t *testing.T) {
+	directory, err := os.MkdirTemp("/tmp", "kb-reuse-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory) //nolint:errcheck // test-owned temporary directory
+	socket := filepath.Join(directory, "api.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepts atomic.Int32
+	server := &http.Server{
+		ReadHeaderTimeout: time.Second,
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				accepts.Add(1)
+			}
+		},
+		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/api/v1/vm.restore", "/api/v1/vm.resume":
+				writer.WriteHeader(http.StatusNoContent)
+			case "/api/v1/vm.info":
+				_, _ = writer.Write([]byte(`{"state":"Running"}`))
+			default:
+				t.Errorf("unexpected API request %s", request.URL.Path)
+			}
+		}),
+	}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Close() //nolint:errcheck // test cleanup
+
+	client, closeClient, err := unixAPIClient(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeClient()
+	client.Timeout = 0
+	driver := &Driver{
+		scopes:         &resumeScope{apply: func(context.Context, types.SandboxID, uint32, types.CPUPolicy) error { return nil }},
+		startupTimeout: time.Second,
+	}
+	plan := vmm.RestorePlan{SandboxID: "123e4567-e89b-42d3-a456-426614174000", CPUs: 1, SnapshotDir: "/snapshot"}
+	if err := driver.loadAndResumeWithClient(t.Context(), plan, socket, client, memoryModeCopyOnWrite, nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err := driver.queryInfoWithClient(t.Context(), socket, client, probeTimeout)
+	if err != nil || info.State != "Running" {
+		t.Fatalf("queryInfoWithClient() = %+v, %v", info, err)
+	}
+	if got := accepts.Load(); got != 1 {
+		t.Fatalf("Unix socket accepts = %d, want 1 keep-alive connection", got)
 	}
 }
