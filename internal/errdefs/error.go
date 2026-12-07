@@ -30,6 +30,8 @@ const (
 	CodeReferenced Code = "REFERENCED"
 	// CodeStoreBusy indicates the metadata engine cannot acquire a transaction within its budget.
 	CodeStoreBusy Code = "STORE_BUSY"
+	// CodeResourceExhausted indicates the host lacks sufficient free memory, disk, or capacity.
+	CodeResourceExhausted Code = "RESOURCE_EXHAUSTED"
 	// CodeInternal indicates a failure has no more specific public classification.
 	CodeInternal Code = "INTERNAL"
 )

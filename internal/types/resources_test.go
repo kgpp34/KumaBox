@@ -82,3 +82,31 @@ func TestMemoryOptionsAndHostPolicyAreIndependent(t *testing.T) {
 		t.Fatal("balloon device change was ignored by guest-shape comparison")
 	}
 }
+
+func TestIOPolicyResolveAndDeviceValidation(t *testing.T) {
+	defaults := IOPolicy{ReadBPS: 100 << 20, WriteBPS: 50 << 20, ReadIOPS: 4000, WriteIOPS: 2000}
+	got, err := (IOPolicy{WriteBPS: 20 << 20, WriteIOPS: -1}).Resolve(defaults)
+	if err != nil {
+		t.Fatalf("Resolve() failed: %v", err)
+	}
+	want := IOPolicy{ReadBPS: 100 << 20, WriteBPS: 20 << 20, ReadIOPS: 4000, WriteIOPS: 0}
+	if got != want {
+		t.Fatalf("Resolve() = %+v, want %+v", got, want)
+	}
+	if !got.HasLimits() {
+		t.Fatal("expected resolved policy to report HasLimits")
+	}
+	if err := (IOPolicy{ReadBPS: -2}).Validate(); err == nil {
+		t.Fatal("accepted invalid negative IO limit")
+	}
+	for _, valid := range []string{"", "8:0", "259:0"} {
+		if err := ValidateIODevice(valid); err != nil {
+			t.Errorf("ValidateIODevice(%q) failed: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"8", "8:", ":0", "a:0", "8:0:1", "-1:0"} {
+		if err := ValidateIODevice(invalid); err == nil {
+			t.Errorf("ValidateIODevice(%q) unexpectedly succeeded", invalid)
+		}
+	}
+}

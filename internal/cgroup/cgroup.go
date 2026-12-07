@@ -35,6 +35,14 @@ type Options struct {
 	// MaxPIDs is the minimum pids.max cap per sandbox scope. Zero uses
 	// DefaultMaxPIDs; negative disables pids.max containment.
 	MaxPIDs int64
+	// IODevice optionally pins io.max to one "<major>:<minor>" block device.
+	// Empty resolves the backing whole-disk device for IODataPath automatically.
+	IODevice string
+	// IODataPath is the host directory (typically Paths.Data) used to resolve
+	// the backing block device when IODevice is empty.
+	IODataPath string
+	// DefaultIO supplies host-wide default block I/O limits when sandbox limits omit them.
+	DefaultIO types.IOPolicy
 }
 
 // Limits describes the per-sandbox host cgroup containment for one VMM launch.
@@ -43,6 +51,8 @@ type Limits struct {
 	CPUs uint32
 	// CPUPolicy is the sandbox scheduling and placement policy.
 	CPUPolicy types.CPUPolicy
+	// IOPolicy is the sandbox block I/O ceiling policy.
+	IOPolicy types.IOPolicy
 	// Memory is guest RAM in bytes; zero leaves memory.max unset.
 	Memory int64
 }
@@ -79,6 +89,12 @@ func NewWithOptions(parent string, options Options) (*Manager, error) {
 	}
 	if options.MaxPIDs < -1 {
 		return nil, errors.New("cgroup max PIDs must be -1 (disabled), 0 (default), or positive")
+	}
+	if err := types.ValidateIODevice(options.IODevice); err != nil {
+		return nil, fmt.Errorf("cgroup IO device: %w", err)
+	}
+	if err := options.DefaultIO.Validate(); err != nil {
+		return nil, fmt.Errorf("cgroup default IO policy: %w", err)
 	}
 	if options.MemoryOverhead == 0 {
 		options.MemoryOverhead = DefaultMemoryOverhead

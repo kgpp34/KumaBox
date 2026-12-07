@@ -273,6 +273,8 @@ type SandboxConfig struct {
 	CPUs uint32
 	// CPUPolicy controls host CPU scheduling independently of the guest topology.
 	CPUPolicy CPUPolicy
+	// IOPolicy controls host cgroup v2 block I/O ceilings independently of guest disks.
+	IOPolicy IOPolicy
 	// Memory is guest memory in bytes.
 	Memory int64
 	// SharedMemory enables host-backed guest RAM required by runtime virtio-fs.
@@ -301,6 +303,8 @@ type SandboxConfig struct {
 	// BridgeStatic opts a bridge sandbox into host-side static IPAM. The default
 	// bridge mode uses DHCP from the bridge, matching Cocoon.
 	BridgeStatic bool
+	// NetworkPolicy defines optional per-sandbox IPv4 egress rules enforced by the eBPF backend.
+	NetworkPolicy *NetworkPolicy
 	// DataDisks are additional sandbox-owned writable disks in attachment order.
 	DataDisks []DataDiskSpec
 }
@@ -352,6 +356,9 @@ func (c SandboxConfig) Validate() error {
 	if _, err := c.CPUPolicy.Resolve(c.CPUs); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
+	if err := c.IOPolicy.Validate(); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
 	if c.Mergeable && (c.HugePages || c.SharedMemory) {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("mergeable requires private memory without hugepages or shared-memory"))
 	}
@@ -381,6 +388,12 @@ func (c SandboxConfig) Validate() error {
 	}
 	if c.NetworkName != "" && !validNetworkName.MatchString(c.NetworkName) {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, fmt.Errorf("network name %q must match %s", c.NetworkName, validNetworkName))
+	}
+	if err := c.NetworkPolicy.Validate(); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if !c.NetworkPolicy.IsEmpty() && c.NetworkBackend == NetworkBackendBridge {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("network policy requires the ebpf network backend"))
 	}
 	if len(c.DataDisks) > MaxDataDisks {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, fmt.Errorf("at most %d data disks are supported", MaxDataDisks))

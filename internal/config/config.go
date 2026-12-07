@@ -40,6 +40,8 @@ type Config struct {
 	Network Network `mapstructure:"network"`
 	// VMM selects and configures process backends.
 	VMM VMM `mapstructure:"vmm"`
+	// Admission enforces local host memory, disk, concurrency, and PSI watermarks.
+	Admission Admission `mapstructure:"admission"`
 }
 
 // Client contains invocation-local connection settings.
@@ -172,8 +174,74 @@ type VMM struct {
 	MemoryOverhead int64 `mapstructure:"memory_overhead"`
 	// MaxPIDs is the minimum per-sandbox cgroup pids.max cap (0 uses 256; -1 disables).
 	MaxPIDs int64 `mapstructure:"max_pids"`
+	// IODevice optionally pins cgroup v2 io.max to a specific "<major>:<minor>" block device.
+	// Empty resolves the backing whole-disk device of Paths.Data automatically.
+	IODevice string `mapstructure:"io_device"`
+	// Default per-sandbox cgroup v2 io.max ceilings (0 disables; positive enforces).
+	IOReadBPS   int64 `mapstructure:"io_read_bps"`
+	IOWriteBPS  int64 `mapstructure:"io_write_bps"`
+	IOReadIOPS  int64 `mapstructure:"io_read_iops"`
+	IOWriteIOPS int64 `mapstructure:"io_write_iops"`
+	// Isolation controls host-side VMM privilege drop and file ownership containment.
+	Isolation VMMIsolation `mapstructure:"isolation"`
 	// CloudHypervisor configures the Cloud Hypervisor adapter.
 	CloudHypervisor CloudHypervisor `mapstructure:"cloud_hypervisor"`
+}
+
+// VMMIsolationMode selects host-side VMM privilege containment.
+type VMMIsolationMode string
+
+const (
+	// VMMIsolationOff runs the VMM with the daemon's host identity (default for compatibility).
+	VMMIsolationOff VMMIsolationMode = "off"
+	// VMMIsolationUnprivileged drops the VMM to a dedicated non-root UID/GID with zero capabilities.
+	VMMIsolationUnprivileged VMMIsolationMode = "unprivileged"
+)
+
+// VMMIsolation configures host privilege drop for launched VMM processes.
+type VMMIsolation struct {
+	// Mode selects off (default) or unprivileged.
+	Mode VMMIsolationMode `mapstructure:"mode"`
+	// UID is the non-root numeric UID used by the VMM when Mode is unprivileged.
+	UID uint32 `mapstructure:"uid"`
+	// GID is the non-root numeric GID owning shared read-only runtime artifacts.
+	GID uint32 `mapstructure:"gid"`
+	// KVMGroup is the optional supplementary group name granting /dev/kvm access (default "kvm").
+	KVMGroup string `mapstructure:"kvm_group"`
+}
+
+// Enabled reports whether unprivileged VMM containment is active.
+func (i VMMIsolation) Enabled() bool {
+	return i.Mode == VMMIsolationUnprivileged
+}
+
+// DefaultIOPolicy projects VMM default block I/O ceilings into a shared value object.
+func (v VMM) DefaultIOPolicy() types.IOPolicy {
+	return types.IOPolicy{
+		ReadBPS:   v.IOReadBPS,
+		WriteBPS:  v.IOWriteBPS,
+		ReadIOPS:  v.IOReadIOPS,
+		WriteIOPS: v.IOWriteIOPS,
+	}
+}
+
+// Admission configures real-time host resource watermarks enforced before
+// creating, starting, cloning, restoring, or snapshotting sandboxes.
+type Admission struct {
+	// MinFreeMemory reserves at least this many bytes of MemAvailable (0 disables).
+	MinFreeMemory int64 `mapstructure:"min_free_memory"`
+	// MinFreeDisk reserves at least this many available bytes on Paths.Data (0 disables).
+	MinFreeDisk int64 `mapstructure:"min_free_disk"`
+	// MinFreeInodes requires at least this many free inodes on Paths.Data (0 disables).
+	MinFreeInodes uint64 `mapstructure:"min_free_inodes"`
+	// MaxRunning caps concurrent starting/running sandboxes on this node (0 unlimited).
+	MaxRunning int `mapstructure:"max_running"`
+	// MaxMemoryPSI rejects new work when /proc/pressure/memory some avg10 exceeds this percent (0 disables).
+	MaxMemoryPSI float64 `mapstructure:"max_memory_psi"`
+	// MaxIOPSI rejects new work when /proc/pressure/io full avg10 exceeds this percent (0 disables).
+	MaxIOPSI float64 `mapstructure:"max_io_psi"`
+	// ProbeInterval bounds how long host memory/disk/PSI samples are cached (default 100ms).
+	ProbeInterval time.Duration `mapstructure:"probe_interval"`
 }
 
 // CloudHypervisor contains executable and bounded lifecycle waits.
@@ -211,11 +279,15 @@ func Default() Config {
 		VMM: VMM{
 			Default: types.VMMCloudHypervisor, CgroupParent: "/sys/fs/cgroup/kumabox.slice",
 			MemoryOverhead: 256 << 20, MaxPIDs: 256,
+			Isolation: VMMIsolation{Mode: VMMIsolationOff, KVMGroup: "kvm"},
 			CloudHypervisor: CloudHypervisor{
 				Binary: "cloud-hypervisor", StartupTimeout: 10 * time.Second,
 				StopGrace: 35 * time.Second, AbortGrace: 3 * time.Second,
 				DiskQueueSize: 512,
 			},
+		},
+		Admission: Admission{
+			ProbeInterval: 100 * time.Millisecond,
 		},
 	}
 }
@@ -299,6 +371,30 @@ func (c *Config) Validate() error {
 	if c.VMM.MaxPIDs < -1 {
 		return errors.New("vmm max_pids must be -1 (disabled), 0 (default), or positive")
 	}
+	if err := types.ValidateIODevice(c.VMM.IODevice); err != nil {
+		return fmt.Errorf("vmm io_device: %w", err)
+	}
+	if err := c.VMM.DefaultIOPolicy().Validate(); err != nil {
+		return fmt.Errorf("vmm io defaults: %w", err)
+	}
+	switch c.VMM.Isolation.Mode {
+	case "", VMMIsolationOff:
+	case VMMIsolationUnprivileged:
+		if c.VMM.Isolation.UID == 0 || c.VMM.Isolation.GID == 0 {
+			return errors.New("vmm isolation unprivileged mode requires non-zero uid and gid")
+		}
+	default:
+		return fmt.Errorf("unsupported vmm isolation mode %q: use off or unprivileged", c.VMM.Isolation.Mode)
+	}
+	if c.Admission.MinFreeMemory < 0 || c.Admission.MinFreeDisk < 0 || c.Admission.MaxRunning < 0 {
+		return errors.New("admission memory, disk, and max_running limits must be nonnegative")
+	}
+	if c.Admission.MaxMemoryPSI < 0 || c.Admission.MaxMemoryPSI > 100 || c.Admission.MaxIOPSI < 0 || c.Admission.MaxIOPSI > 100 {
+		return errors.New("admission PSI thresholds must be between 0 and 100")
+	}
+	if c.Admission.ProbeInterval < 0 {
+		return errors.New("admission probe_interval must not be negative")
+	}
 	cloudHypervisor := c.VMM.CloudHypervisor
 	if strings.TrimSpace(cloudHypervisor.Binary) == "" || cloudHypervisor.StartupTimeout <= 0 ||
 		cloudHypervisor.StopGrace <= 0 || cloudHypervisor.AbortGrace <= 0 {
@@ -345,12 +441,23 @@ func NewLoader() *Loader {
 		"network.cleanup_timeout": defaults.Network.CleanupTimeout, "network.guest_agent_timeout": defaults.Network.GuestAgentTimeout,
 		"vmm.default": defaults.VMM.Default, "vmm.cgroup_parent": defaults.VMM.CgroupParent,
 		"vmm.cgroup_cpus": defaults.VMM.CgroupCPUs, "vmm.memory_overhead": defaults.VMM.MemoryOverhead, "vmm.max_pids": defaults.VMM.MaxPIDs,
+		"vmm.io_device": defaults.VMM.IODevice, "vmm.io_read_bps": defaults.VMM.IOReadBPS, "vmm.io_write_bps": defaults.VMM.IOWriteBPS,
+		"vmm.io_read_iops": defaults.VMM.IOReadIOPS, "vmm.io_write_iops": defaults.VMM.IOWriteIOPS,
+		"vmm.isolation.mode": defaults.VMM.Isolation.Mode, "vmm.isolation.uid": defaults.VMM.Isolation.UID,
+		"vmm.isolation.gid": defaults.VMM.Isolation.GID, "vmm.isolation.kvm_group": defaults.VMM.Isolation.KVMGroup,
 		"vmm.cloud_hypervisor.binary":          defaults.VMM.CloudHypervisor.Binary,
 		"vmm.cloud_hypervisor.startup_timeout": defaults.VMM.CloudHypervisor.StartupTimeout,
 		"vmm.cloud_hypervisor.stop_grace":      defaults.VMM.CloudHypervisor.StopGrace,
 		"vmm.cloud_hypervisor.abort_grace":     defaults.VMM.CloudHypervisor.AbortGrace,
 		"vmm.cloud_hypervisor.no_watchdog":     defaults.VMM.CloudHypervisor.NoWatchdog,
 		"vmm.cloud_hypervisor.disk_queue_size": defaults.VMM.CloudHypervisor.DiskQueueSize,
+		"admission.min_free_memory":            defaults.Admission.MinFreeMemory,
+		"admission.min_free_disk":              defaults.Admission.MinFreeDisk,
+		"admission.min_free_inodes":            defaults.Admission.MinFreeInodes,
+		"admission.max_running":                defaults.Admission.MaxRunning,
+		"admission.max_memory_psi":             defaults.Admission.MaxMemoryPSI,
+		"admission.max_io_psi":                 defaults.Admission.MaxIOPSI,
+		"admission.probe_interval":             defaults.Admission.ProbeInterval,
 	} {
 		resolver.SetDefault(key, value)
 	}

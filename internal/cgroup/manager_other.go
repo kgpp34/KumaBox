@@ -30,6 +30,11 @@ func (*Manager) ApplyLimit(context.Context, types.SandboxID, uint32, types.CPUPo
 	return unsupported()
 }
 
+// ApplyLimits rejects runtime CPU and I/O policy changes on non-Linux hosts.
+func (*Manager) ApplyLimits(context.Context, types.SandboxID, Limits) error {
+	return unsupported()
+}
+
 // PIDs rejects process ownership inspection on non-Linux hosts.
 func (*Manager) PIDs(types.SandboxID) ([]int, error) { return nil, unsupported() }
 

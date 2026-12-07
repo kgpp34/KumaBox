@@ -129,3 +129,94 @@ func CPUSetContains(available, requested string) (bool, error) {
 	}
 	return true, nil
 }
+
+// IOPolicy controls host cgroup v2 io.max block I/O limits independently of
+// guest disk shape. Zero inherits node defaults, -1 disables a limit, and
+// positive values enforce the exact bytes/s or IOPS ceiling.
+type IOPolicy struct {
+	// ReadBPS is the read bandwidth ceiling in bytes per second.
+	ReadBPS int64 `json:"read_bps,omitempty"`
+	// WriteBPS is the write bandwidth ceiling in bytes per second.
+	WriteBPS int64 `json:"write_bps,omitempty"`
+	// ReadIOPS is the read operations per second ceiling.
+	ReadIOPS int64 `json:"read_iops,omitempty"`
+	// WriteIOPS is the write operations per second ceiling.
+	WriteIOPS int64 `json:"write_iops,omitempty"`
+}
+
+// Validate rejects negative values other than -1 (explicitly unlimited).
+func (p IOPolicy) Validate() error {
+	for _, field := range []struct {
+		name  string
+		value int64
+	}{
+		{"io-read-bps", p.ReadBPS},
+		{"io-write-bps", p.WriteBPS},
+		{"io-read-iops", p.ReadIOPS},
+		{"io-write-iops", p.WriteIOPS},
+	} {
+		if field.value < -1 {
+			return fmt.Errorf("%s must be -1 (unlimited), 0 (inherit default), or positive", field.name)
+		}
+	}
+	return nil
+}
+
+// IsZero reports whether every field inherits host defaults.
+func (p IOPolicy) IsZero() bool {
+	return p.ReadBPS == 0 && p.WriteBPS == 0 && p.ReadIOPS == 0 && p.WriteIOPS == 0
+}
+
+// HasLimits reports whether any resolved field enforces a positive ceiling.
+func (p IOPolicy) HasLimits() bool {
+	return p.ReadBPS > 0 || p.WriteBPS > 0 || p.ReadIOPS > 0 || p.WriteIOPS > 0
+}
+
+// Resolve merges sandbox overrides on top of host defaults. Explicit -1
+// overrides clear a host default to unlimited (0 in the resolved result).
+func (p IOPolicy) Resolve(defaults IOPolicy) (IOPolicy, error) {
+	if err := p.Validate(); err != nil {
+		return IOPolicy{}, err
+	}
+	if err := defaults.Validate(); err != nil {
+		return IOPolicy{}, err
+	}
+	return IOPolicy{
+		ReadBPS:   resolveIOLimit(p.ReadBPS, defaults.ReadBPS),
+		WriteBPS:  resolveIOLimit(p.WriteBPS, defaults.WriteBPS),
+		ReadIOPS:  resolveIOLimit(p.ReadIOPS, defaults.ReadIOPS),
+		WriteIOPS: resolveIOLimit(p.WriteIOPS, defaults.WriteIOPS),
+	}, nil
+}
+
+func resolveIOLimit(override, fallback int64) int64 {
+	if override < 0 {
+		return 0
+	}
+	if override > 0 {
+		return override
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return 0
+}
+
+// ValidateIODevice checks that value is empty or a canonical "<major>:<minor>"
+// Linux block device identifier.
+func ValidateIODevice(value string) error {
+	if value == "" {
+		return nil
+	}
+	major, minor, ok := strings.Cut(value, ":")
+	if !ok || major == "" || minor == "" || strings.Contains(minor, ":") {
+		return fmt.Errorf("invalid block device %q: use <major>:<minor>", value)
+	}
+	if _, err := strconv.ParseUint(major, 10, 32); err != nil {
+		return fmt.Errorf("invalid block device major %q", value)
+	}
+	if _, err := strconv.ParseUint(minor, 10, 32); err != nil {
+		return fmt.Errorf("invalid block device minor %q", value)
+	}
+	return nil
+}

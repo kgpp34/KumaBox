@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-var validSnapshotName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,62}$`)
+var (
+	validSnapshotName      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,62}$`)
+	validSnapshotPinHolder = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$`)
+)
 
 // MemoryRestoreMode selects how a VMM loads captured guest RAM. It is launch
 // policy, not snapshot identity, and is never inherited from the source VM.
@@ -115,6 +118,66 @@ func (s Snapshot) Validate() error {
 	}
 	if s.Size < 0 || s.CreatedAt.IsZero() {
 		return errors.New("snapshot size must be non-negative and creation time must be set")
+	}
+	return nil
+}
+
+// SnapshotPinOptions describes one durable external pin applied to a snapshot.
+type SnapshotPinOptions struct {
+	// Holder uniquely identifies the external reference owner within a snapshot
+	// (for example "template:python-3.12"). Repeated Pin/Unpin calls with the
+	// same holder are idempotent.
+	Holder string `json:"holder"`
+	// Reason is optional operator context recorded alongside the pin.
+	Reason string `json:"reason,omitempty"`
+}
+
+// Validate checks the pin request fields before touching metadata.
+func (o SnapshotPinOptions) Validate() error {
+	if err := ValidateSnapshotPinHolder(o.Holder); err != nil {
+		return err
+	}
+	return ValidateSnapshotPinReason(o.Reason)
+}
+
+// SnapshotPin records one durable external reference that prevents a snapshot
+// from being removed or evicted by LRU GC until explicitly released.
+type SnapshotPin struct {
+	SnapshotID SnapshotID `json:"snapshot_id"`
+	Holder     string     `json:"holder"`
+	Reason     string     `json:"reason,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// Validate rejects malformed pin metadata before persistence or display.
+func (p SnapshotPin) Validate() error {
+	if _, err := ParseSnapshotID(p.SnapshotID.String()); err != nil {
+		return err
+	}
+	if err := ValidateSnapshotPinHolder(p.Holder); err != nil {
+		return err
+	}
+	if err := ValidateSnapshotPinReason(p.Reason); err != nil {
+		return err
+	}
+	if p.CreatedAt.IsZero() {
+		return errors.New("snapshot pin creation time must be set")
+	}
+	return nil
+}
+
+// ValidateSnapshotPinHolder enforces a bounded, URL- and key-safe holder ID.
+func ValidateSnapshotPinHolder(holder string) error {
+	if !validSnapshotPinHolder.MatchString(holder) || strings.Contains(holder, "..") {
+		return fmt.Errorf("snapshot pin holder %q must match %s and must not contain '..'", holder, validSnapshotPinHolder)
+	}
+	return nil
+}
+
+// ValidateSnapshotPinReason bounds optional operator metadata.
+func ValidateSnapshotPinReason(reason string) error {
+	if len(reason) > 256 || strings.ContainsAny(reason, "\x00\r\n\t") {
+		return errors.New("snapshot pin reason is invalid")
 	}
 	return nil
 }

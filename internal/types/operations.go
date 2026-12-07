@@ -43,6 +43,8 @@ type CloneOptions struct {
 	Name string
 	// CPUPolicy replaces source-host scheduling with the clone request.
 	CPUPolicy CPUPolicy
+	// IOPolicy replaces source-host block I/O limits with the clone request.
+	IOPolicy IOPolicy
 	// COWIOMode overrides the captured root-disk cache policy. Empty inherits it.
 	COWIOMode DiskIOMode
 	// Pull fetches a missing registry image by the snapshot's exact digest.
@@ -55,6 +57,8 @@ type CloneOptions struct {
 	NICs *int
 	// NetworkName selects another CNI network for the new interfaces.
 	NetworkName string
+	// NetworkPolicy optionally overrides the captured sandbox's egress network policy.
+	NetworkPolicy *NetworkPolicy
 	// DataDisks are new disks attached to the clone after snapshot restoration.
 	DataDisks []DataDiskSpec
 	// WaitForNetwork applies the clone's new guest identity and NIC settings

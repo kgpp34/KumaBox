@@ -62,10 +62,16 @@ func (m *Manager) prepare(ctx context.Context, id types.SandboxID, limits Limits
 	if _, err := limits.CPUPolicy.Resolve(limits.CPUs); err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
+	resolvedIO, err := limits.IOPolicy.Resolve(m.options.DefaultIO)
+	if err != nil {
+		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
 	wantMemory := m.options.MemoryOverhead >= 0 && limits.Memory > 0
 	wantPIDs := m.options.MaxPIDs >= 0
+	wantIO := resolvedIO.HasLimits()
+	requireIO := limits.IOPolicy.HasLimits()
 	needCPUSet := m.options.CPUFence != "" || limits.CPUPolicy.CPUSet != ""
-	active, err := enableHierarchy(m.parent, needCPUSet, wantMemory, wantPIDs)
+	active, err := enableHierarchy(m.parent, needCPUSet, wantMemory, wantPIDs, wantIO, requireIO)
 	if err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
 	}
@@ -88,6 +94,9 @@ func (m *Manager) prepare(ctx context.Context, id types.SandboxID, limits Limits
 	if err := writeHostLimits(directory, limits, m.options, active); err != nil {
 		return nil, err
 	}
+	if err := writeIOLimits(directory, limits.IOPolicy, m.options, active.io, restoring); err != nil {
+		return nil, err
+	}
 	scope, err := os.Open(directory) //nolint:gosec // directory derives from fixed parent and validated UUID
 	if err != nil {
 		return nil, fmt.Errorf("open cgroup scope: %w", err)
@@ -98,17 +107,28 @@ func (m *Manager) prepare(ctx context.Context, id types.SandboxID, limits Limits
 // ApplyLimit restores the runtime CPU ceiling after provisioning. A failed
 // write must prevent vm.resume; the paused VMM is then reclaimed by its owner.
 func (m *Manager) ApplyLimit(ctx context.Context, id types.SandboxID, cpus uint32, policy types.CPUPolicy) error {
+	return m.ApplyLimits(ctx, id, Limits{CPUs: cpus, CPUPolicy: policy})
+}
+
+// ApplyLimits restores the runtime CPU and block I/O ceilings after snapshot
+// provisioning, before vm.resume permits guest execution.
+func (m *Manager) ApplyLimits(ctx context.Context, id types.SandboxID, limits Limits) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if cpus == 0 {
+	if limits.CPUs == 0 {
 		return errors.New("cgroup vCPU count must be positive")
 	}
 	directory, err := m.scopeDir(id)
 	if err != nil {
 		return err
 	}
-	return writeCPULimits(directory, cpus, policy, false)
+	if err := writeCPULimits(directory, limits.CPUs, limits.CPUPolicy, false); err != nil {
+		return err
+	}
+	_, ioStatErr := os.Stat(filepath.Join(directory, "io.max"))
+	activeIO := ioStatErr == nil
+	return writeIOLimits(directory, limits.IOPolicy, m.options, activeIO, false)
 }
 
 // writeCPULimits converges retryable scope controls before process placement.
@@ -245,6 +265,7 @@ func (m *Manager) Remove(ctx context.Context, id types.SandboxID) error {
 type activeControllers struct {
 	memory bool
 	pids   bool
+	io     bool
 }
 
 // reconcileFence converges the parent slice's cpuset.cpus to the configured
@@ -316,9 +337,10 @@ func writeHostLimits(directory string, limits Limits, options Options, active ac
 	return nil
 }
 
-// enableHierarchy enables cpu (and cpuset when requested) strictly, and
-// delegates memory and pids best-effort whenever the host kernel permits them.
-func enableHierarchy(parent string, placement, wantMemory, wantPIDs bool) (activeControllers, error) {
+// enableHierarchy enables cpu (and cpuset or explicit io when requested)
+// strictly, and delegates memory, pids, and default io best-effort whenever
+// the host kernel permits them.
+func enableHierarchy(parent string, placement, wantMemory, wantPIDs, wantIO, requireIO bool) (activeControllers, error) {
 	controllers, err := os.ReadFile(filepath.Join(Root, "cgroup.controllers"))
 	if err != nil {
 		return activeControllers{}, fmt.Errorf("cgroup v2 is unavailable: %w", err)
@@ -334,9 +356,16 @@ func enableHierarchy(parent string, placement, wantMemory, wantPIDs bool) (activ
 		}
 		required = append(required, "cpuset")
 	}
+	if requireIO {
+		if !slices.Contains(available, "io") {
+			return activeControllers{}, errors.New("cgroup v2 io controller is unavailable")
+		}
+		required = append(required, "io")
+	}
 	active := activeControllers{
 		memory: wantMemory && slices.Contains(available, "memory"),
 		pids:   wantPIDs && slices.Contains(available, "pids"),
+		io:     (wantIO || requireIO) && slices.Contains(available, "io"),
 	}
 	relative, err := filepath.Rel(Root, parent)
 	if err != nil {
@@ -351,6 +380,9 @@ func enableHierarchy(parent string, placement, wantMemory, wantPIDs bool) (activ
 		}
 		if active.pids && enableControllers(dir, []string{"pids"}) != nil {
 			active.pids = false
+		}
+		if active.io && !requireIO && enableControllers(dir, []string{"io"}) != nil {
+			active.io = false
 		}
 		return nil
 	}
