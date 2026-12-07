@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kumabox/kumabox/internal/errdefs"
@@ -107,15 +108,59 @@ func (d *Driver) supportedMemoryMode(ctx context.Context) (string, error) {
 	if d.memorySupportKnown {
 		return d.memorySupportMode, nil
 	}
-	versionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(versionCtx, d.binary, "--version").Output() //nolint:gosec // configured monitor executable
+	mode, err := d.probeMemoryMode(probeCtx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
-	d.memorySupportMode = memoryModeForVersion(string(output))
+	d.memorySupportMode = mode
 	d.memorySupportKnown = true
 	return d.memorySupportMode, nil
+}
+
+// probeMemoryMode checks the monitor's advertised --help restore capabilities
+// first so custom builds or stock v54 releases without CopyOnWrite are detected
+// accurately, falling back to --version only when --help does not advertise them.
+func (d *Driver) probeMemoryMode(ctx context.Context) (string, error) {
+	helpOutput, helpErr := exec.CommandContext(ctx, d.binary, "--help").Output() //nolint:gosec // configured monitor executable
+	if helpErr == nil {
+		if mode, ok := memoryModeForHelp(string(helpOutput)); ok {
+			return mode, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	versionOutput, versionErr := exec.CommandContext(ctx, d.binary, "--version").Output() //nolint:gosec // configured monitor executable
+	if versionErr != nil {
+		if helpErr == nil {
+			return "", nil
+		}
+		return "", versionErr
+	}
+	return memoryModeForVersion(string(versionOutput)), nil
+}
+
+func memoryModeForHelp(output string) (mode string, ok bool) {
+	lower := strings.ToLower(output)
+	if strings.Contains(lower, "memory_restore_mode") {
+		switch {
+		case strings.Contains(lower, "copyonwrite"):
+			return memoryModeCopyOnWrite, true
+		case strings.Contains(lower, "ondemand"):
+			return memoryModeOnDemand, true
+		default:
+			return "", true
+		}
+	}
+	if mode := memoryModeForVersion(output); mode != "" {
+		return mode, true
+	}
+	return "", false
 }
 
 func memoryModeForVersion(version string) string {

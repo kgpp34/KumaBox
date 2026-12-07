@@ -147,6 +147,24 @@ func (s *Server) handle(ctx context.Context, connection net.Conn) {
 			return
 		}
 		_ = encoder.Encode(Message{Type: MessageExit})
+	case MessageInitGuest:
+		if first.Network == nil {
+			_ = encoder.sendError("init guest: missing network configuration")
+			return
+		}
+		reseedErr := reseedGuest(first.Data, ReseedOptions{
+			RegenerateMachineID: first.RegenMachineID, SkipMachineIDSync: first.SkipMachineIDSync,
+		})
+		if err := applyGuestNetwork(ctx, *first.Network); err != nil {
+			_ = encoder.sendError("init guest network: %v", err)
+			return
+		}
+		reply := Message{Type: MessageExit}
+		if reseedErr != nil {
+			reply.Code = CodeReseedFailed
+			reply.Message = reseedErr.Error()
+		}
+		_ = encoder.Encode(reply)
 	default:
 		_ = encoder.sendError("expected first frame type %q, got %q", MessageExec, first.Type)
 	}

@@ -20,11 +20,48 @@ func TestMemoryModeForVersion(t *testing.T) {
 		{"cloud-hypervisor v52.0", ""},
 		{"cloud-hypervisor v53.0", memoryModeOnDemand},
 		{"cloud-hypervisor v54.0-dev", memoryModeCopyOnWrite},
+		{"cloud-hypervisor v55.0", memoryModeCopyOnWrite},
 		{"unknown", ""},
 	} {
 		if got := memoryModeForVersion(test.version); got != test.want {
 			t.Errorf("memoryModeForVersion(%q) = %q, want %q", test.version, got, test.want)
 		}
+	}
+}
+
+func TestMemorySupportProbePrefersHelpCapabilitiesOverVersion(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name:   "unversioned build advertising copyonwrite",
+			script: "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  --restore <restore>  memory_restore_mode=[copy|ondemand|copyonwrite]'; exit 0; fi\necho 'cloud-hypervisor dev'\n",
+			want:   memoryModeCopyOnWrite,
+		},
+		{
+			name:   "v54 build without copyonwrite in help stays ondemand",
+			script: "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '  --restore <restore>  memory_restore_mode=[copy|ondemand]'; exit 0; fi\necho 'cloud-hypervisor v54.0'\n",
+			want:   memoryModeOnDemand,
+		},
+		{
+			name:   "help without restore flag falls back to version",
+			script: "#!/bin/sh\nif [ \"$1\" = --help ]; then echo 'Usage: cloud-hypervisor [OPTIONS]'; exit 0; fi\necho 'cloud-hypervisor v55.0'\n",
+			want:   memoryModeCopyOnWrite,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			binary := filepath.Join(t.TempDir(), "monitor")
+			if err := os.WriteFile(binary, []byte(test.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			driver := &Driver{binary: binary}
+			got, err := driver.supportedMemoryMode(t.Context())
+			if err != nil || got != test.want {
+				t.Fatalf("supportedMemoryMode() = %q, %v; want %q", got, err, test.want)
+			}
+		})
 	}
 }
 

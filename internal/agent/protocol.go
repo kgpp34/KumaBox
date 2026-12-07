@@ -55,6 +55,12 @@ const (
 	MessageReseed = "reseed"
 	// MessageConfigureNetwork applies host-assigned guest identity and NIC settings.
 	MessageConfigureNetwork = "configure_network"
+	// MessageInitGuest combines reseed and guest network configuration into one
+	// vsock round-trip for cloned or cross-host restored guests.
+	MessageInitGuest = "init_guest"
+	// CodeReseedFailed marks a MessageInitGuest exit reply whose network setup
+	// succeeded even though the guest reseed step failed.
+	CodeReseedFailed = "reseed_failed"
 	// MessageStdin carries one command input chunk.
 	MessageStdin = "stdin"
 	// MessageStdinClose closes command input without ending the session.
