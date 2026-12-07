@@ -163,6 +163,20 @@ func (s *SandboxService) ListFiles(ctx context.Context, ref, path string, visit 
 	}})
 }
 
+// WatchFiles streams guest filesystem events until ctx is canceled.
+func (s *SandboxService) WatchFiles(ctx context.Context, ref, path string, options types.FileWatchOptions, visit func(types.FileWatchEvent) error) error {
+	return s.connection.Call(ctx, "sandbox.file.watch", rpc.FileRequest{Reference: ref, Path: path, Recursive: options.Recursive}, nil, rpc.Streams{Event: func(frame rpc.Frame) error {
+		if frame.Type != "file_event" {
+			return nil
+		}
+		var event types.FileWatchEvent
+		if err := json.Unmarshal(frame.Data, &event); err != nil {
+			return err
+		}
+		return visit(event)
+	}})
+}
+
 // Logs follows VMM output until completion or request cancellation.
 func (s *SandboxService) Logs(ctx context.Context, ref string, options types.SandboxLogOptions, out io.Writer) error {
 	return s.call(ctx, "logs", rpc.Target[types.SandboxLogOptions]{Reference: ref, Options: options}, nil, rpc.Streams{Output: out})

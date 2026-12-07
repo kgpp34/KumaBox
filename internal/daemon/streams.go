@@ -57,6 +57,11 @@ func registerStreams(mux *http.ServeMux, app *core.Application) {
 	rpc.Register(mux, "sandbox.file.list", func(ctx context.Context, s *rpc.Session, p rpc.FileRequest) (any, error) {
 		return nil, app.Sandboxes.ListFiles(ctx, p.Reference, p.Path, func(info types.FileInfo) error { return s.Emit("file", info) })
 	})
+	rpc.Register(mux, "sandbox.file.watch", func(ctx context.Context, s *rpc.Session, p rpc.FileRequest) (any, error) {
+		return nil, app.Sandboxes.WatchFiles(ctx, p.Reference, p.Path, types.FileWatchOptions{Recursive: p.Recursive}, func(event types.FileWatchEvent) error {
+			return s.Emit("file_event", event)
+		})
+	})
 	rpc.Register(mux, "sandbox.process.logs", func(ctx context.Context, s *rpc.Session, p rpc.ProcessOutput) (any, error) {
 		return app.Sandboxes.ProcessLogs(ctx, p.Reference, p.ID, p.Options, s.Output("stdout"), s.Output("stderr"))
 	})

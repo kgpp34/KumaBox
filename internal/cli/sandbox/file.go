@@ -21,7 +21,7 @@ import (
 // to manage virtio-fs attachments rather than the contents of guest mounts.
 func NewFileCommand(configuration configProvider) *cobra.Command {
 	command := &cobra.Command{Use: "file", Short: "read and manage files inside a running sandbox", Args: cobra.NoArgs, RunE: func(command *cobra.Command, _ []string) error { return command.Help() }}
-	command.AddCommand(newFileList(configuration), newFileRead(configuration), newFileWrite(configuration), newFileStat(configuration))
+	command.AddCommand(newFileList(configuration), newFileRead(configuration), newFileWrite(configuration), newFileStat(configuration), newFileWatch(configuration))
 	command.AddCommand(newFileMutation(configuration, "mkdir"), newFileMutation(configuration, "rm"), newFileMutation(configuration, "mv"))
 	return command
 }
@@ -203,4 +203,32 @@ func printFileList(output io.Writer, asJSON bool, list func(func(types.FileInfo)
 		return nil
 	})
 	return errors.Join(err, table.Flush())
+}
+
+func newFileWatch(configuration configProvider) *cobra.Command {
+	var recursive, asJSON bool
+	command := &cobra.Command{
+		Use:   "watch SANDBOX PATH",
+		Short: "stream guest filesystem change events (Linux guest inotify)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(command *cobra.Command, args []string) error {
+			if err := validateFilePath(args[1], false); err != nil {
+				return err
+			}
+			return withGuestService(command, configuration, func(service *client.SandboxService) error {
+				out := command.OutOrStdout()
+				enc := json.NewEncoder(out)
+				return service.WatchFiles(command.Context(), args[0], args[1], types.FileWatchOptions{Recursive: recursive}, func(event types.FileWatchEvent) error {
+					if asJSON {
+						return enc.Encode(event)
+					}
+					_, err := fmt.Fprintf(out, "%s\t%s\n", event.Operation, event.Path)
+					return err
+				})
+			})
+		},
+	}
+	command.Flags().BoolVarP(&recursive, "recursive", "r", false, "recursively watch subdirectories (bounded)")
+	command.Flags().BoolVar(&asJSON, "json", false, "emit newline-delimited JSON watch events")
+	return command
 }

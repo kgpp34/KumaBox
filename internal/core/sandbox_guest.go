@@ -85,6 +85,16 @@ func (s *SandboxService) RenameFile(ctx context.Context, reference, from, to str
 	})
 }
 
+// WatchFiles streams guest inotify filesystem events until ctx is canceled.
+func (s *SandboxService) WatchFiles(ctx context.Context, reference, path string, options types.FileWatchOptions, visit func(types.FileWatchEvent) error) error {
+	if visit == nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("file watch requires an event visitor"))
+	}
+	return s.guestFileOperation(ctx, reference, path, false, "watch guest files", func(connection io.ReadWriteCloser) error {
+		return agent.WatchFiles(ctx, connection, path, options, visit)
+	})
+}
+
 func (s *SandboxService) guestFileOperation(ctx context.Context, reference, path string, destructive bool, operation string, run func(io.ReadWriteCloser) error) error {
 	if err := types.ValidateGuestPath(path, destructive); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)

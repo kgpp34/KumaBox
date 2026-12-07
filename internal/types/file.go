@@ -46,3 +46,26 @@ func ValidateGuestPath(value string, destructive bool) error {
 	}
 	return nil
 }
+
+// FileWatchOperation classifies one filesystem change emitted by a guest watch.
+type FileWatchOperation string
+
+const (
+	FileWatchCreate FileWatchOperation = "create"
+	FileWatchWrite  FileWatchOperation = "write"
+	FileWatchRemove FileWatchOperation = "remove"
+	FileWatchRename FileWatchOperation = "rename"
+	FileWatchChmod  FileWatchOperation = "chmod"
+)
+
+// FileWatchOptions controls how a guest path is watched.
+type FileWatchOptions struct {
+	Recursive bool `json:"recursive,omitempty"`
+}
+
+// FileWatchEvent reports one observed guest filesystem change.
+type FileWatchEvent struct {
+	Path      string             `json:"path"`
+	Operation FileWatchOperation `json:"operation"`
+	IsDir     bool               `json:"is_dir,omitempty"`
+}

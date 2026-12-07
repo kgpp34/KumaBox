@@ -48,6 +48,8 @@ const (
 	MessageFileData    = "file_data"
 	MessageFileEnd     = "file_end"
 	MessageFileReady   = "file_ready"
+	MessageFileWatch   = "file_watch"
+	MessageFileEvent   = "file_event"
 	// Port forwarding carries TCP bytes and independent directional EOFs.
 	MessagePortForward = "port_forward"
 	MessagePortReady   = "port_ready"
@@ -92,13 +94,14 @@ type Message struct {
 	// Port is a guest IPv4 loopback TCP port, never a host or arbitrary address.
 	Port uint32 `json:"port,omitempty"`
 	// Path and Destination refer exclusively to paths inside the guest.
-	Path        string           `json:"path,omitempty"`
-	Destination string           `json:"destination,omitempty"`
-	Mode        *uint32          `json:"mode,omitempty"`
-	Parents     bool             `json:"parents,omitempty"`
-	Recursive   bool             `json:"recursive,omitempty"`
-	File        *types.FileInfo  `json:"file,omitempty"`
-	Entries     []types.FileInfo `json:"entries,omitempty"`
+	Path        string                `json:"path,omitempty"`
+	Destination string                `json:"destination,omitempty"`
+	Mode        *uint32               `json:"mode,omitempty"`
+	Parents     bool                  `json:"parents,omitempty"`
+	Recursive   bool                  `json:"recursive,omitempty"`
+	File        *types.FileInfo       `json:"file,omitempty"`
+	Entries     []types.FileInfo      `json:"entries,omitempty"`
+	FileEvent   *types.FileWatchEvent `json:"file_event,omitempty"`
 	// Type selects the fields and transition represented by this message.
 	Type string `json:"type"`
 	// Argv contains the executable and arguments for MessageExec.

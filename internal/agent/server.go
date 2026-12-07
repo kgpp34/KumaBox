@@ -129,6 +129,10 @@ func (s *Server) handle(ctx context.Context, connection net.Conn) {
 		if err := serveFile(ctx, decoder, encoder, first); err != nil {
 			fileFailure(encoder, err)
 		}
+	case MessageFileWatch:
+		if err := serveFileWatch(ctx, connection, decoder, encoder, first); err != nil {
+			fileFailure(encoder, err)
+		}
 	case MessageReseed:
 		if err := reseedGuest(first.Data, ReseedOptions{
 			RegenerateMachineID: first.RegenMachineID, SkipMachineIDSync: first.SkipMachineIDSync,

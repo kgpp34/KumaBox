@@ -83,6 +83,29 @@ func RenameFile(ctx context.Context, connection io.ReadWriteCloser, from, to str
 	return fileRequest(ctx, connection, Message{Type: MessageFileRename, Path: from, Destination: to}, nil)
 }
 
+// WatchFiles streams guest filesystem events for path until ctx is canceled,
+// the watched root disappears, or visit returns an error.
+func WatchFiles(ctx context.Context, connection io.ReadWriteCloser, path string, options types.FileWatchOptions, visit func(types.FileWatchEvent) error) error {
+	if visit == nil {
+		return errors.New("file watch requires an event visitor")
+	}
+	ready := false
+	return fileRequest(ctx, connection, Message{Type: MessageFileWatch, Path: path, Recursive: options.Recursive}, func(message Message) error {
+		switch message.Type {
+		case MessageFileReady:
+			ready = true
+			return nil
+		case MessageFileEvent:
+			if !ready || message.FileEvent == nil {
+				return errors.New("invalid file watch event response")
+			}
+			return visit(*message.FileEvent)
+		default:
+			return fmt.Errorf("unexpected file watch response %q", message.Type)
+		}
+	})
+}
+
 func fileRequest(ctx context.Context, connection io.ReadWriteCloser, request Message, receive func(Message) error) error {
 	if err := validateFileRequest(request); err != nil {
 		return err

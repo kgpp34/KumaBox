@@ -41,6 +41,8 @@ func fileFailure(encoder *Encoder, err error) {
 		code = "CONFLICT"
 	case errors.Is(err, os.ErrPermission):
 		code = "PERMISSION_DENIED"
+	case errors.Is(err, errWatchLimit):
+		code = "RESOURCE_EXHAUSTED"
 	}
 	_ = encoder.Encode(Message{Type: MessageError, Code: code, Message: err.Error()})
 }
