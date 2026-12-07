@@ -45,6 +45,32 @@ func (s *SandboxService) SignalProcess(ctx context.Context, reference, id string
 	})
 }
 
+// WriteProcessStdin writes bytes and/or closes stdin on a detached guest command.
+func (s *SandboxService) WriteProcessStdin(ctx context.Context, reference, id string, input types.ProcessStdinInput) error {
+	if err := types.ValidateProcessID(id); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if err := input.Validate(); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	return s.withGuestAgent(ctx, reference, "write guest process stdin", func(connection io.ReadWriteCloser) error {
+		return agent.WriteProcessStdin(ctx, connection, id, input)
+	})
+}
+
+// ResizeProcess updates the terminal dimensions of a PTY-backed guest command.
+func (s *SandboxService) ResizeProcess(ctx context.Context, reference, id string, size types.ProcessResize) error {
+	if err := types.ValidateProcessID(id); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if err := size.Validate(); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	return s.withGuestAgent(ctx, reference, "resize guest process pty", func(connection io.ReadWriteCloser) error {
+		return agent.ResizeProcess(ctx, connection, id, size)
+	})
+}
+
 // ProcessLogs replays retained command output without waiting for completion.
 func (s *SandboxService) ProcessLogs(ctx context.Context, reference, id string, options types.ProcessOutputOptions, stdout, stderr io.Writer) (types.ProcessOutputResult, error) {
 	return s.processOutput(ctx, reference, id, "read guest process logs", func(connection io.ReadWriteCloser) (types.ProcessOutputResult, error) {

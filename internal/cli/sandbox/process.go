@@ -19,7 +19,14 @@ import (
 // separate: these subcommands operate only on the guest agent's process table.
 func NewProcessCommand(configuration configProvider) *cobra.Command {
 	command := &cobra.Command{Use: "process", Short: "manage background guest commands", Args: cobra.NoArgs, RunE: func(command *cobra.Command, _ []string) error { return command.Help() }}
-	command.AddCommand(newProcessList(configuration), newProcessKill(configuration), newProcessOutput(configuration, "logs"), newProcessOutput(configuration, "attach"))
+	command.AddCommand(
+		newProcessList(configuration),
+		newProcessKill(configuration),
+		newProcessStdin(configuration),
+		newProcessResize(configuration),
+		newProcessOutput(configuration, "logs"),
+		newProcessOutput(configuration, "attach"),
+	)
 	return command
 }
 
@@ -85,6 +92,64 @@ func newProcessKill(configuration configProvider) *cobra.Command {
 		},
 	}
 	command.Flags().StringVarP(&signal, "signal", "s", signal, "TERM, KILL, INT or HUP")
+	return command
+}
+
+func newProcessStdin(configuration configProvider) *cobra.Command {
+	var data string
+	var closeStdin bool
+	command := &cobra.Command{
+		Use:   "stdin SANDBOX PROCESS_ID",
+		Short: "write stdin data and/or close stdin on a background command",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(command *cobra.Command, args []string) error {
+			if err := types.ValidateProcessID(args[1]); err != nil {
+				return invalidFlag("process-id", err)
+			}
+			input := types.ProcessStdinInput{Data: []byte(data), Close: closeStdin}
+			if !command.Flags().Changed("data") && !closeStdin {
+				raw, err := io.ReadAll(io.LimitReader(command.InOrStdin(), types.MaxProcessStdinChunk+1))
+				if err != nil {
+					return err
+				}
+				input.Data = raw
+			}
+			if err := input.Validate(); err != nil {
+				return invalidFlag("data", err)
+			}
+			return withGuestService(command, configuration, func(service *client.SandboxService) error {
+				return service.WriteProcessStdin(command.Context(), args[0], args[1], input)
+			})
+		},
+	}
+	command.Flags().StringVar(&data, "data", "", "bytes to write to the background command's stdin (reads command stdin when omitted)")
+	command.Flags().BoolVar(&closeStdin, "close", false, "close the background command's stdin pipe after writing")
+	return command
+}
+
+func newProcessResize(configuration configProvider) *cobra.Command {
+	var cols, rows uint16
+	command := &cobra.Command{
+		Use:   "resize SANDBOX PROCESS_ID",
+		Short: "resize a PTY-backed background command",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(command *cobra.Command, args []string) error {
+			if err := types.ValidateProcessID(args[1]); err != nil {
+				return invalidFlag("process-id", err)
+			}
+			size := types.ProcessResize{Cols: cols, Rows: rows}
+			if err := size.Validate(); err != nil {
+				return invalidFlag("cols", err)
+			}
+			return withGuestService(command, configuration, func(service *client.SandboxService) error {
+				return service.ResizeProcess(command.Context(), args[0], args[1], size)
+			})
+		},
+	}
+	command.Flags().Uint16Var(&cols, "cols", 0, "terminal width in columns")
+	command.Flags().Uint16Var(&rows, "rows", 0, "terminal height in rows")
+	_ = command.MarkFlagRequired("cols")
+	_ = command.MarkFlagRequired("rows")
 	return command
 }
 

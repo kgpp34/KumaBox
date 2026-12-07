@@ -25,14 +25,16 @@ const (
 	// MessageExecV2 prevents old agents silently ignoring cwd or user selection.
 	MessageExecV2 = "exec_v2"
 	// Background commands are owned by the agent rather than their connection.
-	MessageSpawn     = "spawn"
-	MessageProcesses = "processes"
-	MessageProcess   = "process"
-	MessageSignal    = "signal"
-	MessageLogs      = "process_logs"
-	MessageAttach    = "process_attach"
-	MessageGap       = "output_gap"
-	MessageDone      = "done"
+	MessageSpawn         = "spawn"
+	MessageProcesses     = "processes"
+	MessageProcess       = "process"
+	MessageSignal        = "signal"
+	MessageLogs          = "process_logs"
+	MessageAttach        = "process_attach"
+	MessageProcessStdin  = "process_stdin"
+	MessageProcessResize = "process_resize"
+	MessageGap           = "output_gap"
+	MessageDone          = "done"
 	// Guest filesystem requests use streamed binary data and metadata frames.
 	MessageFileRead    = "file_read"
 	MessageFileWrite   = "file_write"
@@ -102,9 +104,14 @@ type Message struct {
 	// Argv contains the executable and arguments for MessageExec.
 	Argv []string `json:"argv,omitempty"`
 	// Env contains environment overrides for MessageExec.
-	Env  map[string]string `json:"env,omitempty"`
-	Cwd  string            `json:"cwd,omitempty"`
-	User string            `json:"user,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+	Cwd   string            `json:"cwd,omitempty"`
+	User  string            `json:"user,omitempty"`
+	PTY   bool              `json:"pty,omitempty"`
+	Stdin bool              `json:"stdin,omitempty"`
+	Cols  uint16            `json:"cols,omitempty"`
+	Rows  uint16            `json:"rows,omitempty"`
+	Close bool              `json:"close,omitempty"`
 	// ProcessID is an opaque agent-owned handle, distinct from the OS PID.
 	ProcessID string              `json:"process_id,omitempty"`
 	Signal    types.ProcessSignal `json:"signal,omitempty"`

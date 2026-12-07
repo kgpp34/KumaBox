@@ -123,7 +123,7 @@ func (s *Server) handle(ctx context.Context, connection net.Conn) {
 		}
 	case MessageExec, MessageExecV2:
 		s.runCommand(ctx, connection, decoder, encoder, first)
-	case MessageSpawn, MessageProcesses, MessageSignal, MessageLogs, MessageAttach:
+	case MessageSpawn, MessageProcesses, MessageSignal, MessageLogs, MessageAttach, MessageProcessStdin, MessageProcessResize:
 		s.handleProcess(ctx, connection, decoder, encoder, first)
 	case MessageFileRead, MessageFileWrite, MessageFileList, MessageFileStat, MessageFileMkdir, MessageFileRemove, MessageFileRename:
 		if err := serveFile(ctx, decoder, encoder, first); err != nil {
@@ -242,7 +242,16 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 }
 
 func (m Message) command() types.Command {
-	return types.Command{Args: m.Argv, Env: m.Env, Cwd: m.Cwd, User: m.User}
+	return types.Command{
+		Args:  m.Argv,
+		Env:   m.Env,
+		Cwd:   m.Cwd,
+		User:  m.User,
+		PTY:   m.PTY,
+		Cols:  m.Cols,
+		Rows:  m.Rows,
+		Stdin: m.Stdin,
+	}
 }
 
 // prepareCommand is shared by foreground and detached execution. Identity is

@@ -423,10 +423,21 @@ type Command struct {
 	Cwd string
 	// User selects an existing guest username or numeric UID. Empty inherits the agent identity.
 	User string
+	// PTY allocates a Linux pseudoterminal for a detached/interactive process.
+	PTY bool
+	// Cols and Rows configure the initial PTY dimensions when PTY is true (default 80x24).
+	Cols uint16
+	Rows uint16
+	// Stdin keeps a writable stdin pipe open for a detached process.
+	// PTY processes always accept stdin via the PTY master.
+	Stdin bool
 }
 
 // Validate rejects malformed commands before a guest-agent connection opens.
 func (c Command) Validate() error {
+	if !c.PTY && (c.Cols != 0 || c.Rows != 0) {
+		return errors.New("terminal cols and rows require pty mode")
+	}
 	if c.Cwd != "" && (!filepath.IsAbs(c.Cwd) || strings.IndexByte(c.Cwd, 0) >= 0) {
 		return errors.New("working directory must be an absolute path without NUL bytes")
 	}

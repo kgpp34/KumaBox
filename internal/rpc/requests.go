@@ -41,6 +41,20 @@ type ProcessSignal struct {
 	Signal    types.ProcessSignal
 }
 
+// ProcessStdin writes one stdin chunk and/or EOF to an agent-owned process.
+type ProcessStdin struct {
+	Reference string
+	ID        string
+	Input     types.ProcessStdinInput
+}
+
+// ProcessResize updates the window size of a PTY-backed agent process.
+type ProcessResize struct {
+	Reference string
+	ID        string
+	Size      types.ProcessResize
+}
+
 // PCIRequest selects one host device and its requested guest identifier.
 type PCIRequest struct {
 	Reference string

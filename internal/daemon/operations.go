@@ -102,6 +102,14 @@ func registerOperations(mux *http.ServeMux, app *core.Application) {
 		service := app.Sandboxes.WithReporter(sandboxReporter{session})
 		return nil, service.SignalProcess(ctx, p.Reference, p.ID, p.Signal)
 	})
+	rpc.Register(mux, "sandbox.process.stdin", func(ctx context.Context, session *rpc.Session, p rpc.ProcessStdin) (any, error) {
+		service := app.Sandboxes.WithReporter(sandboxReporter{session})
+		return nil, service.WriteProcessStdin(ctx, p.Reference, p.ID, p.Input)
+	})
+	rpc.Register(mux, "sandbox.process.resize", func(ctx context.Context, session *rpc.Session, p rpc.ProcessResize) (any, error) {
+		service := app.Sandboxes.WithReporter(sandboxReporter{session})
+		return nil, service.ResizeProcess(ctx, p.Reference, p.ID, p.Size)
+	})
 	rpc.Register(mux, "sandbox.file.stat", func(ctx context.Context, session *rpc.Session, p rpc.FileRequest) (any, error) {
 		service := app.Sandboxes.WithReporter(sandboxReporter{session})
 		return service.StatFile(ctx, p.Reference, p.Path)

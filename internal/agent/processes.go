@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -23,9 +24,12 @@ const (
 )
 
 var (
-	errProcessNotFound = errors.New("agent process not found or already evicted")
-	errProcessLimit    = errors.New("agent background process limit reached")
-	errProcessExited   = errors.New("agent process has already exited")
+	errProcessNotFound         = errors.New("agent process not found or already evicted")
+	errProcessLimit            = errors.New("agent background process limit reached")
+	errProcessExited           = errors.New("agent process has already exited")
+	errProcessStdinUnavailable = errors.New("agent process was not started with stdin or PTY enabled")
+	errProcessStdinClosed      = errors.New("agent process stdin is already closed")
+	errProcessNotPTY           = errors.New("agent process is not backed by a PTY")
 )
 
 // processManager owns detached commands independently of transport sessions.
@@ -48,6 +52,11 @@ type managedProcess struct {
 	// signalMu fences group signalling against reaping the group leader.
 	signalMu sync.Mutex
 	exited   bool
+	// stdinMu serializes writes, resize ioctls, and EOF closure on stdin/PTY.
+	stdinMu     sync.Mutex
+	stdin       io.WriteCloser
+	stdinClosed bool
+	ptyMaster   *os.File
 	// mu protects metadata and the output ring; it is never held during I/O.
 	mu      sync.Mutex
 	info    types.ProcessInfo
@@ -87,20 +96,93 @@ func (m *processManager) spawn(request Message) (types.ProcessInfo, error) {
 	command.Cancel = nil
 	job := &managedProcess{
 		command: command, changed: make(chan struct{}),
-		info: types.ProcessInfo{ID: hex.EncodeToString(nonce[:]), Args: slices.Clone(request.Argv), Cwd: request.Cwd, User: request.User, Running: true, StartedAt: time.Now().UTC()},
+		info: types.ProcessInfo{
+			ID: hex.EncodeToString(nonce[:]), Args: slices.Clone(request.Argv),
+			Cwd: request.Cwd, User: request.User, Running: true, StartedAt: time.Now().UTC(),
+			PTY: request.PTY, Stdin: request.PTY || request.Stdin,
+		},
 	}
-	command.Stdout = &processOutputWriter{job: job, kind: MessageStdout}
-	command.Stderr = &processOutputWriter{job: job, kind: MessageStderr}
+	var ptyMaster, ptySlave *os.File
+	var stdinPipe io.WriteCloser
+	switch {
+	case request.PTY:
+		var err error
+		ptyMaster, ptySlave, err = openPTY(request.Cols, request.Rows)
+		if err != nil {
+			return types.ProcessInfo{}, err
+		}
+		if err := configurePTYProcess(command, ptySlave); err != nil {
+			_ = ptySlave.Close()
+			_ = ptyMaster.Close()
+			return types.ProcessInfo{}, err
+		}
+		job.ptyMaster = ptyMaster
+		job.stdin = ptyMaster
+	default:
+		if request.Stdin {
+			var err error
+			stdinPipe, err = command.StdinPipe()
+			if err != nil {
+				return types.ProcessInfo{}, fmt.Errorf("create background stdin pipe: %w", err)
+			}
+			job.stdin = stdinPipe
+		}
+		command.Stdout = &processOutputWriter{job: job, kind: MessageStdout}
+		command.Stderr = &processOutputWriter{job: job, kind: MessageStderr}
+	}
+	cleanupFiles := func() {
+		if ptySlave != nil {
+			_ = ptySlave.Close()
+		}
+		if ptyMaster != nil {
+			_ = ptyMaster.Close()
+		}
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
+		cleanupFiles()
 		return types.ProcessInfo{}, errors.New("guest agent is shutting down")
 	}
 	if err := m.admit(); err != nil {
+		cleanupFiles()
 		return types.ProcessInfo{}, err
 	}
 	if err := command.Start(); err != nil {
+		cleanupFiles()
 		return types.ProcessInfo{}, fmt.Errorf("start background command: %w", err)
+	}
+	if ptySlave != nil {
+		_ = ptySlave.Close()
+	}
+	var ptyDone chan struct{}
+	if ptyMaster != nil {
+		ptyDone = make(chan struct{})
+		go func(master *os.File) {
+			defer close(ptyDone)
+			writer := &processOutputWriter{job: job, kind: MessageStdout}
+			buf := make([]byte, streamChunkSize)
+			for {
+				n, err := master.Read(buf)
+				if n > 0 {
+					_, _ = writer.Write(buf[:n])
+				}
+				if err != nil {
+					if errors.Is(err, io.EOF) || isPTYEOF(err) || errors.Is(err, os.ErrClosed) {
+						return
+					}
+					job.mu.Lock()
+					if job.info.Error == "" {
+						job.info.Error = fmt.Sprintf("read pty output: %v", err)
+					}
+					job.mu.Unlock()
+					return
+				}
+			}
+		}(ptyMaster)
 	}
 	job.mu.Lock()
 	job.info.PID = command.Process.Pid
@@ -109,7 +191,17 @@ func (m *processManager) spawn(request Message) (types.ProcessInfo, error) {
 	m.wait.Add(1)
 	go func() {
 		defer m.wait.Done()
-		job.finish(waitManagedProcess(command, &job.signalMu, &job.exited))
+		waitErr := waitManagedProcess(command, &job.signalMu, &job.exited)
+		if ptyDone != nil {
+			select {
+			case <-ptyDone:
+			case <-time.After(processWaitDelay):
+				job.closeStdin()
+				<-ptyDone
+			}
+		}
+		job.closeStdin()
+		job.finish(waitErr)
 	}()
 	return job.inspect(), nil
 }
@@ -204,6 +296,63 @@ func (p *managedProcess) signal(signal types.ProcessSignal) error {
 		return err
 	}
 	return nil
+}
+
+func (p *managedProcess) writeStdin(data []byte, closeStdin bool) error {
+	if err := (types.ProcessStdinInput{Data: data, Close: closeStdin}).Validate(); err != nil {
+		return err
+	}
+	p.stdinMu.Lock()
+	defer p.stdinMu.Unlock()
+	if p.stdin == nil {
+		return errProcessStdinUnavailable
+	}
+	if p.stdinClosed {
+		return errProcessStdinClosed
+	}
+	if p.ptyMaster != nil && closeStdin {
+		return errors.New("cannot close stdin on a PTY process; send EOF (0x04) or signal instead")
+	}
+	for len(data) > 0 {
+		n, err := p.stdin.Write(data)
+		if err != nil {
+			return fmt.Errorf("write process stdin: %w", err)
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	if closeStdin {
+		p.stdinClosed = true
+		return p.stdin.Close()
+	}
+	return nil
+}
+
+func (p *managedProcess) resize(cols, rows uint16) error {
+	if err := (types.ProcessResize{Cols: cols, Rows: rows}).Validate(); err != nil {
+		return err
+	}
+	p.stdinMu.Lock()
+	defer p.stdinMu.Unlock()
+	if p.ptyMaster == nil {
+		return errProcessNotPTY
+	}
+	if p.stdinClosed {
+		return errProcessExited
+	}
+	return resizePTY(p.ptyMaster, cols, rows)
+}
+
+func (p *managedProcess) closeStdin() {
+	p.stdinMu.Lock()
+	defer p.stdinMu.Unlock()
+	if p.stdin == nil || p.stdinClosed {
+		return
+	}
+	p.stdinClosed = true
+	_ = p.stdin.Close()
 }
 
 func (p *managedProcess) finish(err error) {

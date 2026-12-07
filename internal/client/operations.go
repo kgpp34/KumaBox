@@ -180,6 +180,16 @@ func (s *SandboxService) SignalProcess(ctx context.Context, ref, id string, sign
 	return s.call(ctx, "process.signal", rpc.ProcessSignal{Reference: ref, ID: id, Signal: signal}, nil, rpc.Streams{})
 }
 
+// WriteProcessStdin submits the sandbox process.stdin operation.
+func (s *SandboxService) WriteProcessStdin(ctx context.Context, ref, id string, input types.ProcessStdinInput) error {
+	return s.call(ctx, "process.stdin", rpc.ProcessStdin{Reference: ref, ID: id, Input: input}, nil, rpc.Streams{})
+}
+
+// ResizeProcess submits the sandbox process.resize operation.
+func (s *SandboxService) ResizeProcess(ctx context.Context, ref, id string, size types.ProcessResize) error {
+	return s.call(ctx, "process.resize", rpc.ProcessResize{Reference: ref, ID: id, Size: size}, nil, rpc.Streams{})
+}
+
 // StatFile submits the sandbox file.stat operation.
 func (s *SandboxService) StatFile(ctx context.Context, ref, path string) (types.FileInfo, error) {
 	var result types.FileInfo

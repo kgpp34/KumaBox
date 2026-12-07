@@ -29,7 +29,8 @@ func (e *commandExitError) Silent() bool  { return true }
 func NewExecCommand(configuration configProvider) *cobra.Command {
 	var environment []string
 	var interactive bool
-	var detach, asJSON bool
+	var detach, asJSON, pty, keepStdin bool
+	var cols, rows uint16
 	var cwd, user string
 	command := &cobra.Command{
 		Use:   "exec [flags] SANDBOX -- COMMAND [ARGS...]",
@@ -37,16 +38,22 @@ func NewExecCommand(configuration configProvider) *cobra.Command {
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(command *cobra.Command, args []string) (returnErr error) {
 			if detach && interactive {
-				return invalidFlag("detach", errors.New("cannot be combined with --interactive; background stdin is closed"))
+				return invalidFlag("detach", errors.New("cannot be combined with --interactive; use --stdin or --pty with --detach"))
 			}
 			if asJSON && !detach {
 				return invalidFlag("json", errors.New("requires --detach"))
+			}
+			if (pty || keepStdin || cols != 0 || rows != 0) && !detach {
+				return invalidFlag("pty", errors.New("--pty, --stdin, --cols and --rows require --detach"))
 			}
 			environmentMap, err := parseEnvironment(environment)
 			if err != nil {
 				return invalidFlag("env", err)
 			}
-			invocation := types.Command{Args: append([]string(nil), args[1:]...), Env: environmentMap, Cwd: cwd, User: user}
+			invocation := types.Command{
+				Args: append([]string(nil), args[1:]...), Env: environmentMap, Cwd: cwd, User: user,
+				PTY: pty, Cols: cols, Rows: rows, Stdin: keepStdin,
+			}
 			if err := invocation.Validate(); err != nil {
 				return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 			}
@@ -97,6 +104,10 @@ func NewExecCommand(configuration configProvider) *cobra.Command {
 	command.Flags().StringVar(&cwd, "cwd", "", "absolute guest working directory")
 	command.Flags().StringVarP(&user, "user", "u", "", "existing guest username or numeric UID")
 	command.Flags().BoolVarP(&detach, "detach", "d", false, "start an agent-owned background command and print its process ID")
+	command.Flags().BoolVar(&pty, "pty", false, "allocate a Linux PTY for the background command (requires --detach)")
+	command.Flags().Uint16Var(&cols, "cols", 0, "initial PTY width in columns (requires --detach --pty)")
+	command.Flags().Uint16Var(&rows, "rows", 0, "initial PTY height in rows (requires --detach --pty)")
+	command.Flags().BoolVar(&keepStdin, "stdin", false, "keep stdin open for process stdin writes (requires --detach)")
 	command.Flags().BoolVar(&asJSON, "json", false, "print background process information as JSON (requires --detach)")
 	return command
 }

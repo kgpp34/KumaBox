@@ -300,3 +300,44 @@ func TestExtendedExecutionRejectsOldAgentWithoutFallback(t *testing.T) {
 		t.Fatalf("unsafe legacy execution frame = %+v", request)
 	}
 }
+
+func TestDetachedProcessStdinWriteAndCloseEOF(t *testing.T) {
+	server := processServer(t)
+	info := spawnProcess(t, server, types.Command{Args: []string{"cat"}, Stdin: true})
+	if !info.Stdin || info.PTY {
+		t.Fatalf("spawn info = %+v, want Stdin=true PTY=false", info)
+	}
+	if err := WriteProcessStdin(t.Context(), processConnection(t, server), info.ID, types.ProcessStdinInput{Data: []byte("hello ")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteProcessStdin(t.Context(), processConnection(t, server), info.ID, types.ProcessStdinInput{Data: []byte("world"), Close: true}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	result, err := AttachProcess(t.Context(), processConnection(t, server), info.ID, types.ProcessOutputOptions{}, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ExitCode == nil || *result.ExitCode != 0 || stdout.String() != "hello world" || stderr.Len() != 0 {
+		t.Fatalf("attach = %+v, stdout=%q stderr=%q", result, stdout.String(), stderr.String())
+	}
+	var remote *RemoteError
+	if err := WriteProcessStdin(t.Context(), processConnection(t, server), info.ID, types.ProcessStdinInput{Data: []byte("late")}); !errors.As(err, &remote) || remote.Code != "CONFLICT" {
+		t.Fatalf("late stdin write = %v, want CONFLICT RemoteError", err)
+	}
+}
+
+func TestDetachedProcessRejectsStdinAndResizeWhenDisabled(t *testing.T) {
+	server := processServer(t)
+	info := spawnProcess(t, server, types.Command{Args: []string{"sleep", "10"}})
+	t.Cleanup(func() {
+		_ = SignalProcess(context.Background(), processConnection(t, server), info.ID, types.ProcessSignalKILL)
+	})
+	var remote *RemoteError
+	if err := WriteProcessStdin(t.Context(), processConnection(t, server), info.ID, types.ProcessStdinInput{Data: []byte("x")}); !errors.As(err, &remote) || remote.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("stdin without flag = %v, want INVALID_ARGUMENT RemoteError", err)
+	}
+	if err := ResizeProcess(t.Context(), processConnection(t, server), info.ID, types.ProcessResize{Cols: 80, Rows: 24}); !errors.As(err, &remote) || remote.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("resize non-PTY = %v, want INVALID_ARGUMENT RemoteError", err)
+	}
+}

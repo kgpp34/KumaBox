@@ -17,7 +17,17 @@ func Spawn(ctx context.Context, connection io.ReadWriteCloser, command types.Com
 		return types.ProcessInfo{}, err
 	}
 	var info *types.ProcessInfo
-	err := exchange(ctx, connection, Message{Type: MessageSpawn, Argv: command.Args, Env: command.Env, Cwd: command.Cwd, User: command.User}, func(message Message) error {
+	err := exchange(ctx, connection, Message{
+		Type:  MessageSpawn,
+		Argv:  command.Args,
+		Env:   command.Env,
+		Cwd:   command.Cwd,
+		User:  command.User,
+		PTY:   command.PTY,
+		Cols:  command.Cols,
+		Rows:  command.Rows,
+		Stdin: command.Stdin,
+	}, func(message Message) error {
 		if message.Type == MessageDone {
 			info = message.Process
 		}
@@ -55,6 +65,39 @@ func SignalProcess(ctx context.Context, connection io.ReadWriteCloser, id string
 		return err
 	}
 	return exchange(ctx, connection, Message{Type: MessageSignal, ProcessID: id, Signal: signal}, func(Message) error { return nil })
+}
+
+// WriteProcessStdin sends one stdin chunk and/or EOF closure to a detached
+// command started with Stdin or PTY enabled.
+func WriteProcessStdin(ctx context.Context, connection io.ReadWriteCloser, id string, input types.ProcessStdinInput) error {
+	if err := types.ValidateProcessID(id); err != nil {
+		return err
+	}
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	return exchange(ctx, connection, Message{
+		Type:      MessageProcessStdin,
+		ProcessID: id,
+		Data:      input.Data,
+		Close:     input.Close,
+	}, func(Message) error { return nil })
+}
+
+// ResizeProcess updates the window size of a PTY-backed background command.
+func ResizeProcess(ctx context.Context, connection io.ReadWriteCloser, id string, size types.ProcessResize) error {
+	if err := types.ValidateProcessID(id); err != nil {
+		return err
+	}
+	if err := size.Validate(); err != nil {
+		return err
+	}
+	return exchange(ctx, connection, Message{
+		Type:      MessageProcessResize,
+		ProcessID: id,
+		Cols:      size.Cols,
+		Rows:      size.Rows,
+	}, func(Message) error { return nil })
 }
 
 // ProcessLogs replays currently retained output without waiting for exit.

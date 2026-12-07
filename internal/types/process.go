@@ -31,6 +31,10 @@ type ProcessInfo struct {
 	Error string `json:"error,omitempty"`
 	// OutputTruncated means some output is no longer available in the bounded buffer.
 	OutputTruncated bool `json:"output_truncated,omitempty"`
+	// PTY reports whether the process owns a pseudoterminal.
+	PTY bool `json:"pty,omitempty"`
+	// Stdin reports whether the process accepts interactive stdin writes.
+	Stdin bool `json:"stdin,omitempty"`
 }
 
 // ValidateProcessID rejects raw PIDs and malformed opaque process handles.
@@ -80,4 +84,39 @@ type ProcessOutputResult struct {
 	Cursor    uint64
 	Truncated bool
 	ExitCode  *int
+}
+
+// MaxProcessStdinChunk bounds a single background stdin write frame.
+const MaxProcessStdinChunk = 64 << 10
+
+// ProcessStdinInput delivers one chunk of stdin bytes and/or closes stdin EOF
+// on a detached background process spawned with Stdin or PTY enabled.
+type ProcessStdinInput struct {
+	Data  []byte `json:"data,omitempty"`
+	Close bool   `json:"close,omitempty"`
+}
+
+// Validate enforces frame bounds and rejects empty no-op stdin requests.
+func (i ProcessStdinInput) Validate() error {
+	if len(i.Data) > MaxProcessStdinChunk {
+		return fmt.Errorf("process stdin chunk exceeds %d bytes", MaxProcessStdinChunk)
+	}
+	if len(i.Data) == 0 && !i.Close {
+		return errors.New("process stdin requires data or close")
+	}
+	return nil
+}
+
+// ProcessResize updates the terminal dimensions of a PTY-backed process.
+type ProcessResize struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// Validate rejects zero terminal dimensions.
+func (r ProcessResize) Validate() error {
+	if r.Cols == 0 || r.Rows == 0 {
+		return errors.New("terminal cols and rows must be positive")
+	}
+	return nil
 }

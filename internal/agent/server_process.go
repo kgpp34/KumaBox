@@ -14,7 +14,7 @@ func processFailure(encoder *Encoder, err error) {
 		code = "NOT_FOUND"
 	case errors.Is(err, errProcessLimit):
 		code = "RESOURCE_EXHAUSTED"
-	case errors.Is(err, errProcessExited):
+	case errors.Is(err, errProcessExited), errors.Is(err, errProcessStdinClosed):
 		code = "CONFLICT"
 	}
 	_ = encoder.Encode(Message{Type: MessageError, Code: code, Message: err.Error()})
@@ -50,6 +50,22 @@ func (s *Server) handleProcess(ctx context.Context, connection net.Conn, decoder
 		}
 		if request.Type == MessageSignal {
 			if err := job.signal(request.Signal); err != nil {
+				processFailure(encoder, err)
+				return
+			}
+			_ = encoder.Encode(Message{Type: MessageDone})
+			return
+		}
+		if request.Type == MessageProcessStdin {
+			if err := job.writeStdin(request.Data, request.Close); err != nil {
+				processFailure(encoder, err)
+				return
+			}
+			_ = encoder.Encode(Message{Type: MessageDone})
+			return
+		}
+		if request.Type == MessageProcessResize {
+			if err := job.resize(request.Cols, request.Rows); err != nil {
 				processFailure(encoder, err)
 				return
 			}
