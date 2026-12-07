@@ -15,7 +15,7 @@ type CreateSandboxRequest struct {
 	VMM VMMType
 }
 
-// SaveSnapshotRequest labels a capture of one running sandbox.
+// SaveSnapshotRequest labels a capture of one sandbox.
 type SaveSnapshotRequest struct {
 	// SandboxReference is the source sandbox name or complete ID.
 	SandboxReference string
@@ -23,6 +23,9 @@ type SaveSnapshotRequest struct {
 	Name string
 	// Description is optional operator context stored with the snapshot.
 	Description string
+	// FilesystemOnly captures only writable COW and data disks without dumping
+	// VMM memory. Allowed for both stopped and running sandboxes.
+	FilesystemOnly bool
 }
 
 // RestoreOptions selects the capture source and native memory loading policy.

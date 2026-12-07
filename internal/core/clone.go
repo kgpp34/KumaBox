@@ -171,8 +171,9 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err != nil {
 		return types.Sandbox{}, err
 	}
+	fsOnly := capture.IsFilesystemOnly()
 	cloner, ok := backend.(vmm.Cloner)
-	if !ok {
+	if !fsOnly && !ok {
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support clone", capture.VMM))
 	}
 	snapshotCOW := filepath.Join(snapshotDir, "cow.raw")
@@ -184,15 +185,17 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err := validateCapturedDataDisks(snapshotDir, capture.Config.DataDisks); err != nil {
 		return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 	}
-	if validator, ok := backend.(vmm.RestoreValidator); ok {
-		if err := validator.ValidateRestore(ctx, snapshotDir, options.MemoryMode); err != nil {
-			if ctx.Err() != nil {
-				return types.Sandbox{}, ctx.Err()
+	if !fsOnly {
+		if validator, ok := backend.(vmm.RestoreValidator); ok {
+			if err := validator.ValidateRestore(ctx, snapshotDir, options.MemoryMode); err != nil {
+				if ctx.Err() != nil {
+					return types.Sandbox{}, ctx.Err()
+				}
+				if _, classified := errdefs.CodeOf(err); classified {
+					return types.Sandbox{}, err
+				}
+				return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 			}
-			if _, classified := errdefs.CodeOf(err); classified {
-				return types.Sandbox{}, err
-			}
-			return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 		}
 	}
 	if err := backend.Preflight(); err != nil {
@@ -270,24 +273,34 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "resolve disk", err, vmm.Process{})
 	}
-	if err := s.reporter.Status("restoring private VMM state"); err != nil {
-		return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, vmm.Process{})
+	var process vmm.Process
+	if fsOnly {
+		if err := s.reporter.Status("booting cloned filesystem sandbox"); err != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, vmm.Process{})
+		}
+		timings.prepare = time.Since(phaseStart)
+		phaseStart = time.Now()
+		process, err = backend.Launch(ctx, launch)
+	} else {
+		if err := s.reporter.Status("restoring private VMM state"); err != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, vmm.Process{})
+		}
+		imageDisks, dataDisks, bindErr := cloneDiskBindings(launch, len(config.DataDisks))
+		timings.prepare = time.Since(phaseStart)
+		if bindErr != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "clone disk bindings", bindErr, vmm.Process{})
+		}
+		inheritedCount := len(capture.Config.DataDisks)
+		phaseStart = time.Now()
+		process, err = cloner.Clone(ctx, vmm.ClonePlan{
+			RestorePlan: vmm.RestorePlan{
+				SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy, IOPolicy: starting.Config.IOPolicy,
+				Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
+			}, WritableDisk: liveCOW, COWIOMode: starting.Config.COWIOMode, ImageDisks: imageDisks,
+			DataDisks: dataDisks[:inheritedCount], NewDataDisks: dataDisks[inheritedCount:],
+			Kernel: launch.Kernel, Initrd: launch.Initrd,
+		})
 	}
-	imageDisks, dataDisks, err := cloneDiskBindings(launch, len(config.DataDisks))
-	timings.prepare = time.Since(phaseStart)
-	if err != nil {
-		return starting, s.lifecycle.failStart(ctx, backend, starting, "clone disk bindings", err, vmm.Process{})
-	}
-	inheritedCount := len(capture.Config.DataDisks)
-	phaseStart = time.Now()
-	process, err := cloner.Clone(ctx, vmm.ClonePlan{
-		RestorePlan: vmm.RestorePlan{
-			SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy, IOPolicy: starting.Config.IOPolicy,
-			Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
-		}, WritableDisk: liveCOW, COWIOMode: starting.Config.COWIOMode, ImageDisks: imageDisks,
-		DataDisks: dataDisks[:inheritedCount], NewDataDisks: dataDisks[inheritedCount:],
-		Kernel: launch.Kernel, Initrd: launch.Initrd,
-	})
 	timings.vmmClone = time.Since(phaseStart)
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "clone VMM", err, process)

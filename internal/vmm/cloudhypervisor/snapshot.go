@@ -158,19 +158,21 @@ func refuseExternalDevices(info vmInfo) error {
 }
 
 func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error {
-	payload, err := json.Marshal(map[string]string{"destination_url": "file://" + plan.Destination})
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := d.prepareCaptureDirOwnership(plan.Destination); err != nil {
-		return fmt.Errorf("prepare capture directory ownership: %w", err)
-	}
-	// Once submitted, the monitor dump must finish before artifacts can be reclaimed.
-	if err := d.captureAction(ctx, plan.Process.APISocket, "vm.snapshot", payload, snapshotTimeout); err != nil {
-		return fmt.Errorf("capture cloud-hypervisor state: %w", err)
+	if !plan.FilesystemOnly {
+		payload, err := json.Marshal(map[string]string{"destination_url": "file://" + plan.Destination})
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := d.prepareCaptureDirOwnership(plan.Destination); err != nil {
+			return fmt.Errorf("prepare capture directory ownership: %w", err)
+		}
+		// Once submitted, the monitor dump must finish before artifacts can be reclaimed.
+		if err := d.captureAction(ctx, plan.Process.APISocket, "vm.snapshot", payload, snapshotTimeout); err != nil {
+			return fmt.Errorf("capture cloud-hypervisor state: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -180,8 +182,10 @@ func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error
 			return fmt.Errorf("capture writable disk: %w", err)
 		}
 	}
-	if err := d.sealCaptureDirOwnership(plan.Destination); err != nil {
-		return fmt.Errorf("seal snapshot directory ownership: %w", err)
+	if !plan.FilesystemOnly {
+		if err := d.sealCaptureDirOwnership(plan.Destination); err != nil {
+			return fmt.Errorf("seal snapshot directory ownership: %w", err)
+		}
 	}
 	return nil
 }

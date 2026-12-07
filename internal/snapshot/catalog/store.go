@@ -111,6 +111,7 @@ func (s *Store) State(ctx context.Context, id types.SnapshotID) (State, bool, er
 type recordData struct {
 	ID                string `json:"id"`
 	Name              string `json:"name,omitempty"`
+	Kind              string `json:"kind,omitempty"`
 	Description       string `json:"description,omitempty"`
 	SandboxID         string `json:"sandbox_id"`
 	SandboxName       string `json:"sandbox_name"`
@@ -508,7 +509,7 @@ func decode(raw []byte) (recordData, error) {
 
 func encode(snapshot types.Snapshot, ready bool) recordData {
 	return recordData{
-		ID: snapshot.ID.String(), Name: snapshot.Name, Description: snapshot.Description,
+		ID: snapshot.ID.String(), Name: snapshot.Name, Kind: string(snapshot.EffectiveKind()), Description: snapshot.Description,
 		SandboxID: snapshot.SandboxID.String(), SandboxName: snapshot.Config.Name,
 		SourceGeneration: snapshot.SourceGeneration,
 		ImageDigest:      snapshot.ImageDigest.String(), RegistryReference: snapshot.RegistryReference,
@@ -533,7 +534,7 @@ func decodeSnapshot(record recordData) (types.Snapshot, error) {
 		return types.Snapshot{}, err
 	}
 	result := types.Snapshot{
-		ID: id, Name: record.Name, Description: record.Description,
+		ID: id, Name: record.Name, Kind: types.SnapshotKind(record.Kind), Description: record.Description,
 		SandboxID: sandboxID, SourceGeneration: record.SourceGeneration,
 		ImageDigest: digest, RegistryReference: record.RegistryReference,
 		VMM: types.VMMType(record.VMM), Size: record.Size,

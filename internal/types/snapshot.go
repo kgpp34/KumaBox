@@ -38,6 +38,27 @@ func (m MemoryRestoreMode) Validate() error {
 	}
 }
 
+// SnapshotKind distinguishes full memory+disk captures from disk-only captures.
+type SnapshotKind string
+
+const (
+	// SnapshotKindFull captures both VMM memory/device state and writable disks.
+	SnapshotKindFull SnapshotKind = "full"
+	// SnapshotKindFilesystem captures only writable COW and data disks without
+	// dumping guest RAM. Restores and clones cold-boot from those disks.
+	SnapshotKindFilesystem SnapshotKind = "filesystem"
+)
+
+// Validate accepts empty (normalized to full), full, or filesystem.
+func (k SnapshotKind) Validate() error {
+	switch k {
+	case "", SnapshotKindFull, SnapshotKindFilesystem:
+		return nil
+	default:
+		return fmt.Errorf("invalid snapshot kind %q: use full or filesystem", k)
+	}
+}
+
 // SnapshotID is the immutable UUIDv4 identity of one captured sandbox state.
 type SnapshotID string
 
@@ -66,6 +87,9 @@ type Snapshot struct {
 	ID SnapshotID
 	// Name is an optional human-readable lookup key.
 	Name string
+	// Kind distinguishes full memory+disk captures from filesystem-only captures.
+	// Empty defaults to SnapshotKindFull for backward compatibility.
+	Kind SnapshotKind `json:"kind,omitempty"`
 	// Description is optional operator context.
 	Description string
 	// SandboxID identifies the source lineage accepted by restore.
@@ -90,9 +114,25 @@ type Snapshot struct {
 	LastAccessedAt time.Time
 }
 
+// EffectiveKind returns the normalized snapshot kind (defaulting empty to full).
+func (s Snapshot) EffectiveKind() SnapshotKind {
+	if s.Kind == SnapshotKindFilesystem {
+		return SnapshotKindFilesystem
+	}
+	return SnapshotKindFull
+}
+
+// IsFilesystemOnly reports whether this snapshot captures disks without VMM RAM.
+func (s Snapshot) IsFilesystemOnly() bool {
+	return s.Kind == SnapshotKindFilesystem
+}
+
 // Validate rejects snapshot facts that cannot safely drive lookup or restore.
 func (s Snapshot) Validate() error {
 	if _, err := ParseSnapshotID(s.ID.String()); err != nil {
+		return err
+	}
+	if err := s.Kind.Validate(); err != nil {
 		return err
 	}
 	if s.Name != "" && !validSnapshotName.MatchString(s.Name) {

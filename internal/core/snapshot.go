@@ -133,7 +133,8 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if err != nil {
 		return types.Snapshot{}, err
 	}
-	if record.State != types.SandboxStateRunning || record.Generation < 2 {
+	stoppedFilesystemOnly := request.FilesystemOnly && !hibernate && record.State == types.SandboxStateStopped
+	if !stoppedFilesystemOnly && (record.State != types.SandboxStateRunning || record.Generation < 2) {
 		return types.Snapshot{}, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, fmt.Errorf("sandbox %s in state %s cannot be snapshotted", record.ID, record.State))
 	}
 	backend, err := s.runtimes.Backend(record.VMM)
@@ -142,31 +143,38 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	}
 	var hibernator vmm.Hibernator
 	var snapshotter vmm.Snapshotter
-	if hibernate {
-		var ok bool
-		hibernator, ok = backend.(vmm.Hibernator)
-		if !ok {
-			return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support hibernate", record.VMM))
+	var observation vmm.Observation
+	if !stoppedFilesystemOnly {
+		if hibernate {
+			var ok bool
+			hibernator, ok = backend.(vmm.Hibernator)
+			if !ok {
+				return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support hibernate", record.VMM))
+			}
+		} else {
+			var ok bool
+			snapshotter, ok = backend.(vmm.Snapshotter)
+			if !ok {
+				return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support snapshots", record.VMM))
+			}
 		}
-	} else {
-		var ok bool
-		snapshotter, ok = backend.(vmm.Snapshotter)
-		if !ok {
-			return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support snapshots", record.VMM))
+		if _, err := recoverRuntimeCapture(ctx, backend, record.ID, record.Generation-1); err != nil {
+			return types.Snapshot{}, err
+		}
+		observation, err = backend.Observe(ctx, record.ID, record.Generation-1)
+		if err != nil {
+			return types.Snapshot{}, err
+		}
+		if observation.State != vmm.ProcessRunning {
+			return types.Snapshot{}, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, errors.New("sandbox has no ready VMM process to snapshot"))
 		}
 	}
-	if _, err := recoverRuntimeCapture(ctx, backend, record.ID, record.Generation-1); err != nil {
-		return types.Snapshot{}, err
-	}
-	observation, err := backend.Observe(ctx, record.ID, record.Generation-1)
-	if err != nil {
-		return types.Snapshot{}, err
-	}
-	if observation.State != vmm.ProcessRunning {
-		return types.Snapshot{}, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, errors.New("sandbox has no ready VMM process to snapshot"))
+	admissionDiskBytes := record.Config.Memory
+	if request.FilesystemOnly {
+		admissionDiskBytes = 0
 	}
 	admissionLease, err := s.lifecycle.admit(ctx, admission.Request{
-		Operation: operation, DiskBytes: record.Config.Memory,
+		Operation: operation, DiskBytes: admissionDiskBytes,
 	})
 	if err != nil {
 		return types.Snapshot{}, err
@@ -190,8 +198,12 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if err != nil {
 		return types.Snapshot{}, err
 	}
+	kind := types.SnapshotKindFull
+	if request.FilesystemOnly {
+		kind = types.SnapshotKindFilesystem
+	}
 	pending := types.Snapshot{
-		ID: id, Name: request.Name, Description: request.Description,
+		ID: id, Name: request.Name, Kind: kind, Description: request.Description,
 		SandboxID: record.ID, SourceGeneration: record.Generation,
 		ImageDigest: record.ImageDigest, RegistryReference: image.RegistryReference,
 		VMM: record.VMM, Config: record.Config,
@@ -257,7 +269,8 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	}
 	plan := vmm.SnapshotPlan{
 		Process: observation.Process, Destination: stage,
-		WritableFiles: []vmm.SnapshotFile{{Source: cowSource, Destination: cowDestination}},
+		WritableFiles:  []vmm.SnapshotFile{{Source: cowSource, Destination: cowDestination}},
+		FilesystemOnly: request.FilesystemOnly,
 	}
 	for _, spec := range record.Config.DataDisks {
 		source, err := s.sandboxPaths.DataDisk(record.ID, spec.Name)
@@ -323,7 +336,8 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 		}
 		return nil
 	}
-	if hibernate {
+	switch {
+	case hibernate:
 		if err := hibernator.Hibernate(ctx, plan, persist); err != nil {
 			return result, errdefs.WithContext(err, errdefs.ContextInfo{
 				Operation: operation,
@@ -369,7 +383,21 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 				Committed: true,
 			})
 		}
-	} else {
+	case stoppedFilesystemOnly:
+		for _, file := range plan.WritableFiles {
+			if err := storage.CloneFile(file.Destination, file.Source); err != nil {
+				return types.Snapshot{}, errdefs.WithContext(err, errdefs.ContextInfo{
+					Operation: operation,
+					Entity:    request.SandboxReference,
+					Phase:     "capture",
+					Action:    "inspect the stopped sandbox disks and retry",
+				})
+			}
+		}
+		if err := persist(); err != nil {
+			return result, err
+		}
+	default:
 		if err := snapshotter.Snapshot(ctx, plan); err != nil {
 			return types.Snapshot{}, errdefs.WithContext(err, errdefs.ContextInfo{
 				Operation: operation,
@@ -647,9 +675,10 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	if err != nil {
 		return record, err
 	}
+	fsOnly := capture.IsFilesystemOnly()
 	restorer, canRestore := backend.(vmm.Restorer)
 	cloner, canClone := backend.(vmm.Cloner)
-	if (options.SourceDirectory == "" && !canRestore) || (options.SourceDirectory != "" && !canClone) {
+	if !fsOnly && ((options.SourceDirectory == "" && !canRestore) || (options.SourceDirectory != "" && !canClone)) {
 		return record, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support restore", record.VMM))
 	}
 	if err := s.reporter.Status("validating snapshot artifacts"); err != nil {
@@ -664,15 +693,17 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	if err := validateCapturedDataDisks(snapshotDir, capture.Config.DataDisks); err != nil {
 		return record, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 	}
-	if validator, ok := backend.(vmm.RestoreValidator); ok {
-		if err := validator.ValidateRestore(ctx, snapshotDir, options.MemoryMode); err != nil {
-			if ctx.Err() != nil {
-				return record, ctx.Err()
+	if !fsOnly {
+		if validator, ok := backend.(vmm.RestoreValidator); ok {
+			if err := validator.ValidateRestore(ctx, snapshotDir, options.MemoryMode); err != nil {
+				if ctx.Err() != nil {
+					return record, ctx.Err()
+				}
+				if _, classified := errdefs.CodeOf(err); classified {
+					return record, err
+				}
+				return record, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 			}
-			if _, classified := errdefs.CodeOf(err); classified {
-				return record, err
-			}
-			return record, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 		}
 	}
 	if err := s.reporter.Status("checking host runtime"); err != nil {
@@ -686,7 +717,7 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 			return record, err
 		}
 	}
-	if options.SourceDirectory != "" {
+	if options.SourceDirectory != "" || fsOnly {
 		if _, err := s.images.WithAvailable(ctx, capture.ImageDigest.String(), func(types.Image) error { return nil }); err != nil {
 			return record, errdefs.WithContext(err, errdefs.ContextInfo{
 				Operation: "restore sandbox",
@@ -873,9 +904,20 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 		Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
 	}
 	var process vmm.Process
-	if options.SourceDirectory == "" {
+	switch {
+	case fsOnly:
+		var image types.Image
+		image, err = s.images.WithAvailable(ctx, capture.ImageDigest.String(), func(types.Image) error { return nil })
+		if err == nil {
+			var launch vmm.LaunchPlan
+			launch, err = s.lifecycle.launchPlan(starting, image)
+			if err == nil {
+				process, err = backend.Launch(ctx, launch)
+			}
+		}
+	case options.SourceDirectory == "":
 		process, err = restorer.Restore(ctx, plan)
-	} else {
+	default:
 		var image types.Image
 		image, err = s.images.WithAvailable(ctx, capture.ImageDigest.String(), func(types.Image) error { return nil })
 		if err == nil {
@@ -899,7 +941,15 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	}
 	var reseedErr error
 	reseedOptions := s.lifecycle.reseedOptions(options.Force && capture.SandboxID != record.ID)
-	if options.SourceDirectory != "" {
+	switch {
+	case fsOnly:
+		if options.Force && capture.SandboxID != record.ID {
+			if err := s.reporter.Status("refreshing guest identity"); err != nil {
+				return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
+			}
+			reseedErr = reseedProcess(ctx, backend, process, reseedOptions)
+		}
+	case options.SourceDirectory != "":
 		if err := s.reporter.Status("initializing restored guest identity and network"); err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
 		}
@@ -907,7 +957,7 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 		if err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "configure guest", err, process)
 		}
-	} else {
+	default:
 		if err := s.reporter.Status("refreshing guest random state"); err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
 		}

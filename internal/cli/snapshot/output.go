@@ -13,6 +13,7 @@ import (
 type output struct {
 	ID                string       `json:"id"`
 	Name              string       `json:"name,omitempty"`
+	Kind              string       `json:"kind"`
 	Description       string       `json:"description,omitempty"`
 	SandboxID         string       `json:"sandbox_id"`
 	SourceGeneration  uint64       `json:"source_generation"`
@@ -55,7 +56,7 @@ func result(snapshot types.Snapshot) output {
 		lastAccessed = snapshot.CreatedAt
 	}
 	return output{
-		ID: snapshot.ID.String(), Name: snapshot.Name, Description: snapshot.Description,
+		ID: snapshot.ID.String(), Name: snapshot.Name, Kind: string(snapshot.EffectiveKind()), Description: snapshot.Description,
 		SandboxID: snapshot.SandboxID.String(), SourceGeneration: snapshot.SourceGeneration,
 		ImageDigest: snapshot.ImageDigest.String(), RegistryReference: snapshot.RegistryReference,
 		VMM: string(snapshot.VMM),
@@ -93,7 +94,7 @@ func writeListJSON(writer io.Writer, snapshots []types.Snapshot) error {
 
 func writeTable(writer io.Writer, snapshots []types.Snapshot) error {
 	table := tabwriter.NewWriter(writer, 0, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(table, "SNAPSHOT ID\tNAME\tSANDBOX ID\tCPUS\tMEMORY\tSIZE\tDESCRIPTION\tCREATED\tLAST ACCESSED"); err != nil {
+	if _, err := fmt.Fprintln(table, "SNAPSHOT ID\tNAME\tKIND\tSANDBOX ID\tCPUS\tMEMORY\tSIZE\tDESCRIPTION\tCREATED\tLAST ACCESSED"); err != nil {
 		return err
 	}
 	for _, snapshot := range snapshots {
@@ -101,8 +102,8 @@ func writeTable(writer io.Writer, snapshots []types.Snapshot) error {
 		if lastAccessed.IsZero() {
 			lastAccessed = snapshot.CreatedAt
 		}
-		if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
-			snapshot.ID, snapshot.Name, snapshot.SandboxID, snapshot.Config.CPUs,
+		if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+			snapshot.ID, snapshot.Name, snapshot.EffectiveKind(), snapshot.SandboxID, snapshot.Config.CPUs,
 			formatIECBytes(snapshot.Config.Memory), formatIECBytes(snapshot.Size), snapshot.Description,
 			snapshot.CreatedAt.UTC().Format(time.RFC3339), lastAccessed.UTC().Format(time.RFC3339),
 		); err != nil {

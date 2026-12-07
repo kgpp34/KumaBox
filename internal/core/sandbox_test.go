@@ -339,6 +339,14 @@ func (f *fakeRuntime) Snapshot(_ context.Context, plan vmm.SnapshotPlan) error {
 	if f.snapshotErr != nil {
 		return f.snapshotErr
 	}
+	if plan.FilesystemOnly {
+		for _, file := range plan.WritableFiles {
+			if err := storage.CloneFile(file.Destination, file.Source); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if err := os.WriteFile(filepath.Join(plan.Destination, "config.json"), []byte("{}"), 0o600); err != nil {
 		return err
 	}

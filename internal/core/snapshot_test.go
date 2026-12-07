@@ -767,3 +767,123 @@ func TestRemoveSnapshotDeletesArtifactsAndName(t *testing.T) {
 		t.Fatal("removed snapshot still resolves")
 	}
 }
+
+func TestFilesystemOnlySnapshotStoppedAndRestoreColdBoots(t *testing.T) {
+	service, sandboxService, steps := newTestSnapshotService(t)
+	catalog := sandboxService.dependencies.catalog.(*fakeCatalog)
+	catalog.record.State = types.SandboxStateStopped
+	testRuntime(t, sandboxService).observation = vmm.Observation{State: vmm.ProcessAbsent}
+	cowPath, err := sandboxService.dependencies.paths.COW(fixedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cowPath, []byte("stopped-fs-cow"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	record, err := service.Save(t.Context(), SaveSnapshotRequest{
+		SandboxReference: "box",
+		Name:             "fs-stopped",
+		FilesystemOnly:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Kind != types.SnapshotKindFilesystem || !record.IsFilesystemOnly() {
+		t.Fatalf("saved snapshot kind = %q, want filesystem", record.Kind)
+	}
+	for _, step := range *steps {
+		if step == "snapshot" {
+			t.Fatalf("stopped filesystem-only snapshot unexpectedly called VMM Snapshot: %v", *steps)
+		}
+	}
+	snapDir, err := service.paths.Dir(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(snapDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "cow.raw" {
+		t.Fatalf("filesystem-only snapshot entries = %v, want only cow.raw", entries)
+	}
+
+	// Mutate live COW, then restore: must replace disk and cold-boot via Launch (not Restore).
+	if err := os.WriteFile(cowPath, []byte("mutated-after-snap"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeRestore := len(*steps)
+	restored, err := service.Restore(t.Context(), "box", "fs-stopped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.State != types.SandboxStateRunning {
+		t.Fatalf("restored state = %s, want running", restored.State)
+	}
+	raw, err := os.ReadFile(cowPath)
+	if err != nil || string(raw) != "stopped-fs-cow" {
+		t.Fatalf("restored COW = %q, %v; want stopped-fs-cow", string(raw), err)
+	}
+	sawLaunch := false
+	for _, step := range (*steps)[beforeRestore:] {
+		if step == "restore" || step == "clone" {
+			t.Fatalf("filesystem-only restore unexpectedly called %q: %v", step, (*steps)[beforeRestore:])
+		}
+		if step == "launch" {
+			sawLaunch = true
+		}
+	}
+	if !sawLaunch {
+		t.Fatalf("filesystem-only restore did not cold-boot via Launch: %v", (*steps)[beforeRestore:])
+	}
+}
+
+func TestFilesystemOnlySnapshotRunningAndCloneColdBoots(t *testing.T) {
+	service, sandboxService, steps := newTestSnapshotService(t)
+	sandboxService.dependencies.disks = &fakeCloneDisk{fakeDisk: fakeDisk{steps: steps}}
+	rt := testRuntime(t, sandboxService)
+
+	record, err := service.Save(t.Context(), SaveSnapshotRequest{
+		SandboxReference: "box",
+		Name:             "fs-running",
+		FilesystemOnly:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.IsFilesystemOnly() {
+		t.Fatalf("saved running fs-only snapshot = %+v", record)
+	}
+	if !rt.snapshotPlan.FilesystemOnly {
+		t.Fatalf("VMM SnapshotPlan.FilesystemOnly = false, want true")
+	}
+	snapDir, err := service.paths.Dir(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(snapDir, "cow.raw"), record.Config.Storage); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeClone := len(*steps)
+	cloned, err := service.CloneWithOptions(t.Context(), "fs-running", CloneOptions{Name: "fs-clone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cloned.State != types.SandboxStateRunning {
+		t.Fatalf("cloned state = %s, want running", cloned.State)
+	}
+	sawLaunch := false
+	for _, step := range (*steps)[beforeClone:] {
+		if step == "clone" || step == "restore" {
+			t.Fatalf("filesystem-only clone unexpectedly called %q: %v", step, (*steps)[beforeClone:])
+		}
+		if step == "launch" {
+			sawLaunch = true
+		}
+	}
+	if !sawLaunch {
+		t.Fatalf("filesystem-only clone did not cold-boot via Launch: %v", (*steps)[beforeClone:])
+	}
+}

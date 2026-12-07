@@ -94,6 +94,9 @@ type SnapshotPlan struct {
 	Destination string
 	// WritableFiles are copied while the guest remains paused.
 	WritableFiles []SnapshotFile
+	// FilesystemOnly skips native VMM memory/device capture and clones only
+	// WritableFiles during the pause window.
+	FilesystemOnly bool
 }
 
 // Snapshotter is the optional live-capture capability implemented by VMMs that
