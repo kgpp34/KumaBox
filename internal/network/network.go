@@ -36,6 +36,9 @@ type AddSpec struct {
 	// DHCP asks the provider to leave the address to the guest's DHCP client.
 	// Bridge backends use it for Cocoon-compatible bridge networking.
 	DHCP bool
+	// Policy supplies optional per-sandbox egress rules installed fail-closed
+	// before packet translation is enabled.
+	Policy *types.NetworkPolicy
 }
 
 // Provider owns host network namespaces, CNI allocations, and TAP plumbing for
@@ -78,6 +81,13 @@ type Resizer interface {
 type GarbageCollector interface {
 	Provider
 	OwnedIDs(context.Context) ([]types.SandboxID, error)
+}
+
+// PolicyUpdater is an optional provider capability for atomically replacing
+// per-sandbox egress policy on live or prepared interfaces.
+type PolicyUpdater interface {
+	Provider
+	SetPolicy(context.Context, types.SandboxID, []types.NetworkInterface, *types.NetworkPolicy) error
 }
 
 // AddRange builds fresh NIC requests for a contiguous index range.

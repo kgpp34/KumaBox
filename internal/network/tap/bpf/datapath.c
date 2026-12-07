@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Fixed guest identities are private to one TAP. Translation happens before
 // host routing/conntrack on ingress, and after reverse NAT on TAP egress.
+// Optional per-sandbox L3/L4 egress policies are evaluated via a shared
+// policy_id-prefixed LPM trie before source NAT.
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
@@ -10,10 +12,36 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
 
+#define MAX_PORTS_PER_PREFIX 8
+#define POLICY_ACTION_DENY   0
+#define POLICY_ACTION_ALLOW  1
+
 struct endpoint {
     __be32 guest, host, gateway, pool, mask;
     __u32 enabled;
+    __u32 policy_id;
     __u8 guest_mac[6], host_mac[6];
+};
+
+struct policy_lpm_key {
+    __u32 prefixlen;
+    __be32 policy_id;
+    __be32 addr;
+};
+
+struct l4_rule {
+    __u16 port_start;
+    __u16 port_end;
+    __u8 protocol;
+    __u8 action;
+    __u16 pad;
+};
+
+struct lpm_policy_val {
+    __u8 default_action;
+    __u8 l4_count;
+    __u8 pad[2];
+    struct l4_rule l4_rules[MAX_PORTS_PER_PREFIX];
 };
 
 struct {
@@ -24,10 +52,69 @@ struct {
     __type(value, struct endpoint);
 } endpoints SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(max_entries, 131072);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, struct policy_lpm_key);
+    __type(value, struct lpm_policy_val);
+} egress_lpm SEC(".maps");
+
 static __always_inline int mac_equal(const __u8 *a, const __u8 *b)
 {
     return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] &&
            a[3] == b[3] && a[4] == b[4] && a[5] == b[5];
+}
+
+// Evaluate per-sandbox L3/L4 egress policy. policy_id == 0 is the zero-cost
+// fast path; non-zero policy_id is strictly fail-closed on missing LPM entries.
+static __always_inline int check_egress_policy(struct __sk_buff *skb,
+                                               const struct endpoint *e,
+                                               const struct iphdr *ip)
+{
+    if (e->policy_id == 0) return 0;
+
+    struct policy_lpm_key key = {
+        .prefixlen = 64,
+        .policy_id = bpf_htonl(e->policy_id),
+        .addr      = ip->daddr,
+    };
+    struct lpm_policy_val *val = bpf_map_lookup_elem(&egress_lpm, &key);
+    if (!val) return -1;
+
+    __u8 count = val->l4_count;
+    if (count == 0) {
+        return val->default_action == POLICY_ACTION_ALLOW ? 0 : -1;
+    }
+
+    int is_frag = (ip->frag_off & bpf_htons(0x1fff)) != 0;
+    __u16 dst_port = 0;
+    if (!is_frag && (ip->protocol == IPPROTO_TCP || ip->protocol == IPPROTO_UDP)) {
+        __u32 l4_off = ETH_HLEN + (__u32)ip->ihl * 4 + 2;
+        __be16 raw_port = 0;
+        if (bpf_skb_load_bytes(skb, l4_off, &raw_port, sizeof(raw_port))) {
+            return -1;
+        }
+        dst_port = bpf_ntohs(raw_port);
+    }
+
+#pragma unroll
+    for (int i = 0; i < MAX_PORTS_PER_PREFIX; i++) {
+        if ((__u8)i >= count) break;
+        const struct l4_rule *r = &val->l4_rules[i];
+        if (r->protocol != 0 && r->protocol != ip->protocol) continue;
+        if (r->port_start != 0) {
+            if (is_frag) {
+                // Non-initial fragments carry no L4 port header; never allow them
+                // to bypass a port-scoped rule.
+                continue;
+            }
+            if (ip->protocol != IPPROTO_TCP && ip->protocol != IPPROTO_UDP) continue;
+            if (dst_port < r->port_start || dst_port > r->port_end) continue;
+        }
+        return r->action == POLICY_ACTION_ALLOW ? 0 : -1;
+    }
+    return val->default_action == POLICY_ACTION_ALLOW ? 0 : -1;
 }
 
 // Change an IPv4 address and its transport pseudoheader checksum. outer_csum
@@ -100,6 +187,7 @@ static __always_inline int packet(struct __sk_buff *skb, int outgoing)
     if (ip.protocol != IPPROTO_TCP && ip.protocol != IPPROTO_UDP && ip.protocol != IPPROTO_ICMP) return TC_ACT_SHOT;
     if (outgoing) {
         if (ip.saddr != e->guest || (ip.daddr & e->mask) == e->pool) return TC_ACT_SHOT;
+        if (check_egress_policy(skb, e, &ip)) return TC_ACT_SHOT;
         if (translate(skb, ETH_HLEN, 1, e->guest, e->host, 0)) return TC_ACT_SHOT;
         // This TAP is an L3 endpoint. A restored neighbour cache can still
         // address the source host's gateway MAC. After validating the guest,

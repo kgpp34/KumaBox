@@ -185,7 +185,7 @@ func (*cleanupScope) PrepareRestore(context.Context, types.SandboxID, cgroup.Lim
 	return nil, errors.New("not used")
 }
 
-func (*cleanupScope) ApplyLimit(context.Context, types.SandboxID, uint32, types.CPUPolicy) error {
+func (*cleanupScope) ApplyLimits(context.Context, types.SandboxID, cgroup.Limits) error {
 	return nil
 }
 func (*cleanupScope) PIDs(types.SandboxID) ([]int, error) { return nil, nil }

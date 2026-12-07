@@ -48,7 +48,7 @@ var errProcessIdentityPending = errors.New("VMM process command line is not yet 
 type scopeManager interface {
 	Prepare(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error)
 	PrepareRestore(context.Context, types.SandboxID, cgroup.Limits) (*os.File, error)
-	ApplyLimit(context.Context, types.SandboxID, uint32, types.CPUPolicy) error
+	ApplyLimits(context.Context, types.SandboxID, cgroup.Limits) error
 	PIDs(types.SandboxID) ([]int, error)
 	Remove(context.Context, types.SandboxID) error
 }
@@ -67,6 +67,8 @@ type Options struct {
 	NoWatchdog bool
 	// DiskQueueSize sets virtio-blk queue_size; zero selects 512.
 	DiskQueueSize int
+	// Isolation configures optional non-root VMM privilege drop and file ownership.
+	Isolation Isolation
 }
 
 // Driver launches and observes Cloud Hypervisor processes.
@@ -87,6 +89,8 @@ type Driver struct {
 	noWatchdog bool
 	// diskQueueSize configures virtio-blk queue_size for launched VMs.
 	diskQueueSize int
+	// isolation holds optional non-root privilege containment settings.
+	isolation Isolation
 	// memorySupport caches successful capability probes for this driver's fixed
 	// monitor binary. Failed or canceled probes must remain retryable.
 	memorySupportMu    sync.Mutex
@@ -125,10 +129,13 @@ func New(paths vmm.Paths, scopes *cgroup.Manager, options Options) (*Driver, err
 	if options.StartupTimeout < probeInterval || options.StopGrace <= 0 || options.AbortGrace <= 0 {
 		return nil, errors.New("cloud hypervisor lifecycle timeouts must be positive and startup must cover one probe interval")
 	}
+	if err := options.Isolation.Validate(); err != nil {
+		return nil, err
+	}
 	return &Driver{
 		paths: paths, scopes: scopes, binary: options.Binary,
 		startupTimeout: options.StartupTimeout, stopGrace: options.StopGrace, abortGrace: options.AbortGrace,
-		noWatchdog: options.NoWatchdog, diskQueueSize: options.DiskQueueSize,
+		noWatchdog: options.NoWatchdog, diskQueueSize: options.DiskQueueSize, isolation: options.Isolation,
 	}, nil
 }
 
@@ -148,6 +155,9 @@ func (d *Driver) Preflight() error {
 		return errors.New("cloud hypervisor driver is not configured")
 	}
 	if err := platformPreflight(); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
+	}
+	if err := d.isolation.preflight(); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
 	}
 	if _, err := exec.LookPath(d.binary); err != nil {
@@ -203,7 +213,7 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 	}
 
 	scope, err := d.scopes.Prepare(ctx, plan.SandboxID, cgroup.Limits{
-		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, Memory: plan.Memory,
+		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, IOPolicy: plan.IOPolicy, Memory: plan.Memory,
 	})
 	if err != nil {
 		return vmm.Process{}, err
@@ -217,9 +227,15 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 	}
 	defer func() { returnErr = errors.Join(returnErr, logFile.Close()) }()
 
+	if err := d.prepareLaunchOwnership(plan); err != nil {
+		return vmm.Process{}, fmt.Errorf("prepare VMM isolation ownership: %w", err)
+	}
 	command = exec.Command(d.binary, args...) //nolint:gosec // executable is a configured fixed value; no shell is involved
 	command.Stdout, command.Stderr = logFile, logFile
 	configureProcess(command, scope)
+	if err := applyProcessIsolation(command, d.isolation); err != nil {
+		return vmm.Process{}, fmt.Errorf("apply VMM isolation: %w", err)
+	}
 
 	if err := startProcess(command, plan.Network.Namespace); err != nil {
 		return vmm.Process{}, fmt.Errorf("exec cloud-hypervisor: %w", err)

@@ -23,7 +23,8 @@ func (p *Provider) preparePoolLink(entry *pooledTAP, d *datapath) error {
 	link, err := netlink.LinkByName(entry.name)
 	var missing netlink.LinkNotFoundError
 	if errors.As(err, &missing) {
-		link, err = createTAP(entry.name, p.poolAlias(entry.shape, entry.epoch), entry.shape.queues)
+		// Idle pool devices always stay owned by root until claimed by a sandbox.
+		link, err = createTAP(entry.name, p.poolAlias(entry.shape, entry.epoch), entry.shape.queues, 0, 0)
 	}
 	if err != nil {
 		return err
@@ -52,7 +53,7 @@ func (p *Provider) preparePoolLink(entry *pooledTAP, d *datapath) error {
 		Index: entry.shape.slot, Name: fmt.Sprint("eth", entry.shape.slot), TAP: entry.name,
 		MAC: mac, IPv4: ip, Queues: entry.shape.queues, QueueSize: network.DefaultQueueSize,
 		Network: "ebpf", AddressMode: types.AddressModeFixed, HostAddress: p.pool.Addr().Next().String(),
-	}, false)
+	}, false, 0)
 	if err != nil {
 		return err
 	}
@@ -102,7 +103,7 @@ func requireIdleQueues(link netlink.Link) error {
 	return nil
 }
 
-func (p *Provider) ensurePooledTAP(item lease, d *datapath) error {
+func (p *Provider) ensurePooledTAP(item lease, d *datapath, policyID uint32) error {
 	if err := p.adoptPooledLease(item); err != nil {
 		return err
 	}
@@ -135,7 +136,12 @@ func (p *Provider) ensurePooledTAP(item lease, d *datapath) error {
 			return err
 		}
 	}
-	if err := p.publishEndpoint(item, link, d, disableFirst); err != nil {
+	if p.options.OwnerUID > 0 || p.options.OwnerGID > 0 {
+		if err := setTAPOwner(entry.name, entry.shape.queues, p.options.OwnerUID, p.options.OwnerGID); err != nil {
+			return fmt.Errorf("assign pooled TAP owner: %w", err)
+		}
+	}
+	if err := p.publishEndpoint(item, link, d, disableFirst, policyID); err != nil {
 		return err
 	}
 	p.taps.mu.Lock()
@@ -176,6 +182,11 @@ func (p *Provider) cleanPoolLink(entry *pooledTAP, d *datapath, host string) err
 	}
 	if err := requireIdleQueues(link); err != nil {
 		return err
+	}
+	if p.options.OwnerUID > 0 || p.options.OwnerGID > 0 {
+		if err := setTAPOwner(entry.name, entry.shape.queues, 0, 0); err != nil {
+			return fmt.Errorf("revoke pooled TAP owner: %w", err)
+		}
 	}
 	if err := netlink.LinkSetDown(link); err != nil {
 		return err

@@ -27,15 +27,17 @@ import (
 var datapathObject []byte
 
 // endpoint mirrors the C map value. Addresses are byte arrays so the ABI is
-// independent of host endianness; keys and Enabled use native byte order.
+// independent of host endianness; keys, Enabled, and PolicyID use native byte order.
 type endpoint struct {
 	Guest, Host, Gateway, Pool, Mask [4]byte
 	Enabled                          uint32
+	PolicyID                         uint32
 	GuestMAC, HostMAC                [6]byte
 }
 
 type datapath struct {
 	endpoints       *ebpf.Map
+	egressLPM       *ebpf.Map
 	ingress, egress *ebpf.Program
 }
 
@@ -119,13 +121,13 @@ func (s *datapathState) close() error {
 }
 
 func (d *datapath) close() error {
-	return errors.Join(d.endpoints.Close(), d.ingress.Close(), d.egress.Close())
+	return errors.Join(d.endpoints.Close(), d.egressLPM.Close(), d.ingress.Close(), d.egress.Close())
 }
 
 // openDatapath is called under the installation lock. Pins keep shared programs
 // alive after CLI exit. A schema directory prevents reusing incompatible maps.
 func (p *Provider) openDatapath() (*datapath, error) {
-	directory := filepath.Join(p.options.PinDir, "v1")
+	directory := filepath.Join(p.options.PinDir, "v2")
 	var fs unix.Statfs_t
 	if err := unix.Statfs(filepath.Dir(p.options.PinDir), &fs); err != nil {
 		return nil, fmt.Errorf("find bpffs mount: %w", err)
@@ -139,40 +141,59 @@ func (p *Provider) openDatapath() (*datapath, error) {
 	revision := sha256.Sum256(datapathObject)
 	programDir := filepath.Join(directory, fmt.Sprintf("%x", revision[:8]))
 	mapPath := filepath.Join(directory, "endpoints")
+	lpmPath := filepath.Join(directory, "egress_lpm")
 	mapping, err := ebpf.LoadPinnedMap(mapPath, nil)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if mapping != nil {
+	lpmMap, lpmErr := ebpf.LoadPinnedMap(lpmPath, nil)
+	if lpmErr != nil && !errors.Is(lpmErr, os.ErrNotExist) {
+		if mapping != nil {
+			_ = mapping.Close()
+		}
+		return nil, lpmErr
+	}
+	if mapping != nil && lpmMap != nil {
 		ingress, inErr := ebpf.LoadPinnedProgram(filepath.Join(programDir, "from_guest"), nil)
 		if inErr == nil {
 			egress, outErr := ebpf.LoadPinnedProgram(filepath.Join(programDir, "to_guest"), nil)
 			if outErr == nil {
-				return &datapath{mapping, ingress, egress}, nil
+				return &datapath{mapping, lpmMap, ingress, egress}, nil
 			}
 			_ = ingress.Close()
 			if !errors.Is(outErr, os.ErrNotExist) {
-				return nil, errors.Join(outErr, mapping.Close())
+				return nil, errors.Join(outErr, mapping.Close(), lpmMap.Close())
 			}
 		} else if !errors.Is(inErr, os.ErrNotExist) {
-			return nil, errors.Join(inErr, mapping.Close())
+			return nil, errors.Join(inErr, mapping.Close(), lpmMap.Close())
 		}
+	}
+	if mapping != nil {
 		defer mapping.Close() //nolint:errcheck // collection replacements clone this descriptor
+	}
+	if lpmMap != nil {
+		defer lpmMap.Close() //nolint:errcheck // collection replacements clone this descriptor
 	}
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(datapathObject))
 	if err != nil {
 		return nil, err
 	}
 	options := ebpf.CollectionOptions{}
-	if mapping != nil {
-		options.MapReplacements = map[string]*ebpf.Map{"endpoints": mapping}
+	if mapping != nil || lpmMap != nil {
+		options.MapReplacements = make(map[string]*ebpf.Map, 2)
+		if mapping != nil {
+			options.MapReplacements["endpoints"] = mapping
+		}
+		if lpmMap != nil {
+			options.MapReplacements["egress_lpm"] = lpmMap
+		}
 	}
 	objects, err := ebpf.NewCollectionWithOptions(spec, options)
 	if err != nil {
 		return nil, fmt.Errorf("load TAP data plane: %w", err)
 	}
 	defer objects.Close()
-	// Program revisions share the schema-compatible endpoint map. A new binary
+	// Program revisions share the schema-compatible maps. A new binary
 	// loads its own programs; Verify/Recover replaces old TAP filters safely.
 	if err := os.MkdirAll(programDir, 0o700); err != nil {
 		return nil, err
@@ -191,22 +212,31 @@ func (p *Provider) openDatapath() (*datapath, error) {
 			return nil, err
 		}
 	}
-	mapping, err = objects.Maps["endpoints"].Clone()
+	if lpmMap == nil {
+		if err := objects.Maps["egress_lpm"].Pin(lpmPath); err != nil {
+			return nil, err
+		}
+	}
+	clonedEndpoints, err := objects.Maps["endpoints"].Clone()
 	if err != nil {
 		return nil, err
 	}
+	clonedLPM, err := objects.Maps["egress_lpm"].Clone()
+	if err != nil {
+		return nil, errors.Join(err, clonedEndpoints.Close())
+	}
 	ingress, err := objects.Programs["from_guest"].Clone()
 	if err != nil {
-		return nil, errors.Join(err, mapping.Close())
+		return nil, errors.Join(err, clonedEndpoints.Close(), clonedLPM.Close())
 	}
 	egress, err := objects.Programs["to_guest"].Clone()
 	if err != nil {
-		return nil, errors.Join(err, mapping.Close(), ingress.Close())
+		return nil, errors.Join(err, clonedEndpoints.Close(), clonedLPM.Close(), ingress.Close())
 	}
-	return &datapath{mapping, ingress, egress}, nil
+	return &datapath{clonedEndpoints, clonedLPM, ingress, egress}, nil
 }
 
-func (p *Provider) endpoint(item types.NetworkInterface, enabled bool) (endpoint, error) {
+func (p *Provider) endpoint(item types.NetworkInterface, enabled bool, policyID uint32) (endpoint, error) {
 	var result endpoint
 	if err := item.Validate(); err != nil {
 		return result, err
@@ -229,6 +259,7 @@ func (p *Provider) endpoint(item types.NetworkInterface, enabled bool) (endpoint
 	if enabled {
 		result.Enabled = 1
 	}
+	result.PolicyID = policyID
 	return result, nil
 }
 

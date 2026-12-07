@@ -124,7 +124,7 @@ func TestPoolReusesTAPWithFreshAddressAndOwnershipEpoch(t *testing.T) {
 	packet := udpPacket(net.IPv4(1, 1, 1, 1), net.ParseIP(first.Interface.HostAddress), [6]byte{})
 	// BPF_PROG_TEST_RUN uses ifindex 0/1. The separate kernel tests exercise
 	// attached filters; here we check the new endpoint rejects the old address.
-	value, _ := p.endpoint(second.Interface, true)
+	value, _ := p.endpoint(second.Interface, true, 0)
 	for _, key := range []uint32{0, 1} {
 		if err := d.endpoints.Update(key, value, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)

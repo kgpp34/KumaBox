@@ -58,6 +58,9 @@ func (d *Driver) AddDisk(ctx context.Context, process vmm.Process, spec types.Ex
 	if err := types.ValidateExternalDiskName(spec.Name); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
+	if err := d.checkHotplugPathAccess(spec.Path, !spec.ReadOnly); err != nil {
+		return err
+	}
 	info, err := d.liveInfo(ctx, process)
 	if err != nil {
 		return err
@@ -132,6 +135,9 @@ func (d *Driver) AddFileShare(ctx context.Context, process vmm.Process, share ty
 	if err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
+	if err := d.checkHotplugPathAccess(share.Socket, true); err != nil {
+		return err
+	}
 	info, err := d.liveInfo(ctx, process)
 	if err != nil {
 		return err
@@ -202,6 +208,9 @@ func (d *Driver) AttachedPCIDevices(ctx context.Context, process vmm.Process) ([
 func (d *Driver) AddPCIDevice(ctx context.Context, process vmm.Process, spec types.PCIDevice) error {
 	if err := types.ValidatePCIDeviceID(spec.ID); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if err := d.checkVFIOAccess(spec.Path); err != nil {
+		return err
 	}
 	info, err := d.liveInfo(ctx, process)
 	if err != nil {

@@ -41,6 +41,14 @@ type Options struct {
 	PoolSize int
 	// PoolQueues contains total RX/TX queue counts to prebuild (default 2, 4).
 	PoolQueues []int
+	// OwnerUID and OwnerGID grant an unprivileged VMM permission to open
+	// persistent TAP devices via TUNSETIFF without CAP_NET_ADMIN. Zero leaves
+	// TAP ownership at root.
+	OwnerUID uint32
+	OwnerGID uint32
+	// DNSServers are expanded into UDP/TCP port 53 allow rules when a sandbox
+	// network policy enables AllowDNS.
+	DNSServers []string
 }
 
 // Provider owns TAPs and their eBPF mappings under one runtime's state ownership.
@@ -55,6 +63,7 @@ type Provider struct {
 	recovery leaseRecovery
 	datapath datapathState
 	taps     tapPool
+	policies policyState
 }
 
 // New validates configuration without modifying the host or loading eBPF.

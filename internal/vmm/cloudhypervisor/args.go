@@ -97,6 +97,7 @@ func buildArgsWithOptions(plan vmm.LaunchPlan, apiSocket, vsock string, opts arg
 	}
 	args = append(args,
 		"--vsock", fmt.Sprintf("cid=%d,socket=%s", vmm.VsockGuestCID, vsock),
+		"--seccomp", "true",
 		"--serial", "off",
 		"--console", "pty",
 	)

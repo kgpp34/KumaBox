@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -43,8 +44,8 @@ type resumeScope struct {
 	apply func(context.Context, types.SandboxID, uint32, types.CPUPolicy) error
 }
 
-func (s *resumeScope) ApplyLimit(ctx context.Context, id types.SandboxID, cpus uint32, policy types.CPUPolicy) error {
-	return s.apply(ctx, id, cpus, policy)
+func (s *resumeScope) ApplyLimits(ctx context.Context, id types.SandboxID, limits cgroup.Limits) error {
+	return s.apply(ctx, id, limits.CPUs, limits.CPUPolicy)
 }
 
 func TestRestoreNeverResumesBeforeRuntimeLimit(t *testing.T) {

@@ -176,6 +176,7 @@ func TestBuildArgsMatchesDirectBootContract(t *testing.T) {
 		"--watchdog",
 		"--balloon", "size=268435456,deflate_on_oom=on,free_page_reporting=on",
 		"--vsock", "cid=3,socket=/run/vsock.uds",
+		"--seccomp", "true",
 		"--serial", "off",
 		"--console", "pty",
 	}

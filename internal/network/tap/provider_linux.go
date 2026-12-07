@@ -85,16 +85,46 @@ func (p *Provider) Add(ctx context.Context, id types.SandboxID, name string, spe
 		return nil, err
 	}
 	defer release()
+	var requestedPolicy *types.NetworkPolicy
+	for _, spec := range specs {
+		if !spec.Policy.IsEmpty() {
+			requestedPolicy = spec.Policy
+			break
+		}
+	}
+	compiled, err := compileNetworkPolicy(requestedPolicy, p.options.DNSServers)
+	if err != nil {
+		return nil, err
+	}
+	policyID := p.policies.currentPolicyID(id)
+	stagedNewPolicy := false
+	if !compiled.Empty {
+		policyID, err = p.policies.stagePolicy(d, compiled)
+		if err != nil {
+			return nil, err
+		}
+		stagedNewPolicy = true
+	}
+	committedPolicy := false
+	defer func() {
+		if stagedNewPolicy && !committedPolicy {
+			p.policies.rollbackStaged(d, compiled.Hash, policyID)
+		}
+	}()
 	result := make([]types.NetworkInterface, 0, len(specs))
 	for _, spec := range specs {
 		item, err := p.allocateLease(ctx, id, spec, d)
 		if err != nil {
 			return nil, err
 		}
-		if err := p.ensureTAP(item, d); err != nil {
+		if err := p.ensureTAP(item, d, policyID); err != nil {
 			return nil, err
 		}
 		result = append(result, item.Interface)
+	}
+	if stagedNewPolicy {
+		p.policies.commitSandbox(d, id, compiled.Hash, policyID)
+		committedPolicy = true
 	}
 	return result, nil
 }
@@ -128,20 +158,20 @@ func (p *Provider) ownedLink(item lease) (netlink.Link, error) {
 	return link, nil
 }
 
-func (p *Provider) ensureTAP(item lease, d *datapath) error {
+func (p *Provider) ensureTAP(item lease, d *datapath, policyID uint32) error {
 	if item.Epoch != 0 {
-		return p.ensurePooledTAP(item, d)
+		return p.ensurePooledTAP(item, d, policyID)
 	}
 	link, err := p.ownedLink(item)
 	var missing netlink.LinkNotFoundError
 	if errors.As(err, &missing) {
-		link, err = createTAP(item.Interface.TAP, p.alias(item), item.Interface.Queues)
+		link, err = createTAP(item.Interface.TAP, p.alias(item), item.Interface.Queues, p.options.OwnerUID, p.options.OwnerGID)
 	}
 
 	if err != nil {
 		return err
 	}
-	value, err := p.endpoint(item.Interface, false)
+	value, err := p.endpoint(item.Interface, false, policyID)
 	if err != nil {
 		return err
 	}
@@ -166,12 +196,12 @@ func (p *Provider) ensureTAP(item lease, d *datapath) error {
 	if err := netlink.AddrReplace(link, address); err != nil {
 		return fmt.Errorf("install TAP gateway: %w", err)
 	}
-	return p.publishEndpoint(item, link, d, false)
+	return p.publishEndpoint(item, link, d, false, policyID)
 }
 
 // createTAP installs ownership before making the device persistent. Setup FDs
 // close before return so both single- and multi-queue monitors can open it.
-func createTAP(name, alias string, queues int) (netlink.Link, error) {
+func createTAP(name, alias string, queues int, ownerUID, ownerGID uint32) (netlink.Link, error) {
 	attrs := netlink.NewLinkAttrs()
 	attrs.Name, attrs.Alias, attrs.MTU, attrs.TxQLen = name, alias, 1500, 1000
 	tap := &netlink.Tuntap{
@@ -203,6 +233,16 @@ func createTAP(name, alias string, queues int) (netlink.Link, error) {
 	if len(tap.Fds) == 0 {
 		return nil, errors.New("TAP creation returned no queue descriptors")
 	}
+	if ownerUID > 0 {
+		if err := unix.IoctlSetInt(int(tap.Fds[0].Fd()), unix.TUNSETOWNER, int(ownerUID)); err != nil {
+			return nil, fmt.Errorf("set TAP owner UID %d: %w", ownerUID, err)
+		}
+	}
+	if ownerGID > 0 {
+		if err := unix.IoctlSetInt(int(tap.Fds[0].Fd()), unix.TUNSETGROUP, int(ownerGID)); err != nil {
+			return nil, fmt.Errorf("set TAP owner GID %d: %w", ownerGID, err)
+		}
+	}
 	if err := unix.IoctlSetInt(int(tap.Fds[0].Fd()), unix.TUNSETPERSIST, 1); err != nil {
 		return nil, err
 	}
@@ -219,8 +259,8 @@ func createTAP(name, alias string, queues int) (netlink.Link, error) {
 	return netlink.LinkByName(name)
 }
 
-func (p *Provider) publishEndpoint(item lease, link netlink.Link, d *datapath, disableFirst bool) error {
-	value, err := p.endpoint(item.Interface, !disableFirst)
+func (p *Provider) publishEndpoint(item lease, link netlink.Link, d *datapath, disableFirst bool, policyID uint32) error {
+	value, err := p.endpoint(item.Interface, !disableFirst, policyID)
 	if err != nil {
 		return err
 	}
@@ -257,6 +297,32 @@ func tapQueueFlags(queues int) netlink.TuntapFlag {
 		return flags | netlink.TUNTAP_ONE_QUEUE
 	}
 	return flags | netlink.TUNTAP_MULTI_QUEUE
+}
+
+// setTAPOwner updates kernel TUNSETOWNER/TUNSETGROUP on an idle persistent TAP.
+// Pooled TAPs transfer ownership to the unprivileged VMM on claim and revert to
+// root (0:0) upon return so former sandboxes cannot reopen idle devices.
+func setTAPOwner(name string, queues int, uid, gid uint32) error {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open /dev/net/tun for %s: %w", name, err)
+	}
+	request, err := unix.NewIfreq(name)
+	if err == nil {
+		flags := uint16(unix.IFF_TAP | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
+		if queues > 2 {
+			flags |= unix.IFF_MULTI_QUEUE
+		}
+		request.SetUint16(flags)
+		err = unix.IoctlIfreq(fd, unix.TUNSETIFF, request)
+	}
+	if err == nil {
+		err = unix.IoctlSetInt(fd, unix.TUNSETOWNER, int(uid))
+	}
+	if err == nil {
+		err = unix.IoctlSetInt(fd, unix.TUNSETGROUP, int(gid))
+	}
+	return errors.Join(err, unix.Close(fd))
 }
 
 // addOwnedRoute never replaces another installation's endpoint route, even
@@ -301,7 +367,7 @@ func (p *Provider) Verify(ctx context.Context, id types.SandboxID, expected []ty
 		if err := d.endpoints.Lookup(key, &actual); err != nil {
 			return err
 		}
-		want, err := p.endpoint(device, actual.Enabled != 0)
+		want, err := p.endpoint(device, actual.Enabled != 0, actual.PolicyID)
 		if err != nil {
 			return err
 		}
@@ -370,11 +436,16 @@ func (p *Provider) setEnabled(ctx context.Context, id types.SandboxID, enabled b
 		if err != nil {
 			return err
 		}
-		value, err := p.endpoint(item.Interface, enabled)
+		key := uint32(link.Attrs().Index) //nolint:gosec // kernel interface index is positive int32
+		policyID := p.policies.currentPolicyID(id)
+		var existing endpoint
+		if err := d.endpoints.Lookup(key, &existing); err == nil && policyID == 0 {
+			policyID = existing.PolicyID
+		}
+		value, err := p.endpoint(item.Interface, enabled, policyID)
 		if err != nil {
 			return err
 		}
-		key := uint32(link.Attrs().Index) //nolint:gosec // kernel interface index is positive int32
 		if err := d.endpoints.Update(key, value, ebpf.UpdateAny); err != nil {
 			return err
 		} //nolint:gosec // kernel interface index
@@ -450,7 +521,16 @@ func (p *Provider) Delete(ctx context.Context, id types.SandboxID) error {
 	if err != nil {
 		return err
 	}
-	return p.removeLeases(ctx, items)
+	if err := p.removeLeases(ctx, items); err != nil {
+		return err
+	}
+	if p.policies.currentPolicyID(id) != 0 {
+		if d, release, dpErr := p.dataPlane(ctx); dpErr == nil {
+			p.policies.releaseSandbox(d, id)
+			release()
+		}
+	}
+	return nil
 }
 
 // Allocated includes durable reservations left by interrupted creation.

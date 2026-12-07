@@ -18,7 +18,10 @@ func New(options Options) (*Provider, error) {
 	if err := options.Validate(); err != nil {
 		return nil, err
 	}
-	return &Provider{prefix: options.TAPPrefix, queueSize: options.QueueSize, leaseDir: options.LeaseDir}, nil
+	return &Provider{
+		prefix: options.TAPPrefix, queueSize: options.QueueSize, leaseDir: options.LeaseDir,
+		ownerUID: options.OwnerUID, ownerGID: options.OwnerGID,
+	}, nil
 }
 
 // Add is unavailable without Linux network namespaces.

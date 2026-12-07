@@ -109,12 +109,12 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 		}
 	}()
 	apiSocket, _ := d.paths.APISocket(plan.SandboxID)
-	args := []string{"--api-socket", apiSocket}
+	args := []string{"--api-socket", apiSocket, "--seccomp", "true"}
 	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
 		return vmm.Process{}, err
 	}
 	scope, err := d.scopes.PrepareRestore(ctx, plan.SandboxID, cgroup.Limits{
-		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, Memory: plan.Memory,
+		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, IOPolicy: plan.IOPolicy, Memory: plan.Memory,
 	})
 	if err != nil {
 		return vmm.Process{}, err
@@ -126,9 +126,15 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 		return vmm.Process{}, fmt.Errorf("open VMM log: %w", err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, logFile.Close()) }()
+	if err := d.prepareRestoreOwnership(plan); err != nil {
+		return vmm.Process{}, fmt.Errorf("prepare restore isolation ownership: %w", err)
+	}
 	command = exec.Command(d.binary, args...) //nolint:gosec // configured executable, no shell
 	command.Stdout, command.Stderr = logFile, logFile
 	configureProcess(command, scope)
+	if err := applyProcessIsolation(command, d.isolation); err != nil {
+		return vmm.Process{}, fmt.Errorf("apply restore isolation: %w", err)
+	}
 	if err := startProcess(command, plan.Network.Namespace); err != nil {
 		return vmm.Process{}, fmt.Errorf("exec cloud-hypervisor restore process: %w", err)
 	}
@@ -188,8 +194,10 @@ func (d *Driver) loadAndResumeWithClient(ctx context.Context, plan vmm.RestorePl
 			return fmt.Errorf("replace restored devices: %w", err)
 		}
 	}
-	if err := d.scopes.ApplyLimit(ctx, plan.SandboxID, plan.CPUs, plan.CPUPolicy); err != nil {
-		return fmt.Errorf("apply restored CPU limit: %w", err)
+	if err := d.scopes.ApplyLimits(ctx, plan.SandboxID, cgroup.Limits{
+		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, IOPolicy: plan.IOPolicy, Memory: plan.Memory,
+	}); err != nil {
+		return fmt.Errorf("apply restored CPU and I/O limits: %w", err)
 	}
 	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.resume", nil, d.startupTimeout); err != nil {
 		return fmt.Errorf("resume restored cloud-hypervisor: %w", err)

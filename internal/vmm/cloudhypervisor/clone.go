@@ -59,6 +59,9 @@ func (d *Driver) Clone(ctx context.Context, plan vmm.ClonePlan) (vmm.Process, er
 	if err != nil {
 		return vmm.Process{}, err
 	}
+	if err := d.prepareCloneOwnership(privateDir, plan); err != nil {
+		return vmm.Process{}, fmt.Errorf("prepare clone isolation ownership: %w", err)
+	}
 	plan.SnapshotDir = privateDir
 	return d.restore(ctx, plan.RestorePlan, func(ctx context.Context, client *http.Client) error {
 		if devices.nets != nil {

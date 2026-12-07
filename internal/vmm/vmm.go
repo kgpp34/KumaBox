@@ -44,6 +44,8 @@ type LaunchPlan struct {
 	CPUs uint32
 	// CPUPolicy is host scheduling policy for this launch.
 	CPUPolicy types.CPUPolicy
+	// IOPolicy is host block I/O limit policy for this launch.
+	IOPolicy types.IOPolicy
 	// Memory is guest RAM in bytes.
 	Memory int64
 	// SharedMemory enables the host-backed memory mapping needed by virtio-fs.
@@ -78,6 +80,9 @@ func (p LaunchPlan) Validate() error {
 		return errors.New("launch generation, CPUs, and memory must be positive")
 	}
 	if _, err := p.CPUPolicy.Resolve(p.CPUs); err != nil {
+		return err
+	}
+	if err := p.IOPolicy.Validate(); err != nil {
 		return err
 	}
 	if p.Mergeable && (p.SharedMemory || p.HugePages) {
@@ -280,6 +285,9 @@ func (p RestorePlan) Validate() error {
 		return errors.New("restore plan requires generation, CPUs, and an absolute snapshot directory")
 	}
 	if _, err := p.CPUPolicy.Resolve(p.CPUs); err != nil {
+		return err
+	}
+	if err := p.IOPolicy.Validate(); err != nil {
 		return err
 	}
 	return p.Network.Validate()

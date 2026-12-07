@@ -44,7 +44,10 @@ func New(options Options) (*Provider, error) {
 	if err := options.Validate(); err != nil {
 		return nil, err
 	}
-	return &Provider{prefix: options.TAPPrefix, queueSize: options.QueueSize, leaseDir: options.LeaseDir}, nil
+	return &Provider{
+		prefix: options.TAPPrefix, queueSize: options.QueueSize, leaseDir: options.LeaseDir,
+		ownerUID: options.OwnerUID, ownerGID: options.OwnerGID,
+	}, nil
 }
 
 // Add creates or reclaims one TAP per NIC, attaches it to the requested
@@ -424,7 +427,7 @@ func (p *Provider) addOne(id types.SandboxID, bridge netlink.Link, spec network.
 			return types.NetworkInterface{}, fmt.Errorf("find TAP %s: %w", tapName, lookupErr)
 		}
 	}
-	tap, err := createTap(tapName, queues, bridge.Attrs().MTU)
+	tap, err := createTap(tapName, queues, bridge.Attrs().MTU, p.ownerUID, p.ownerGID)
 	if err != nil {
 		return types.NetworkInterface{}, err
 	}
@@ -680,7 +683,7 @@ func uint32ToIP(value uint32) net.IP {
 	return net.IP(buffer)
 }
 
-func createTap(name string, queues, mtu int) (netlink.Link, error) {
+func createTap(name string, queues, mtu int, ownerUID, ownerGID uint32) (netlink.Link, error) {
 	queuePairs := max(1, queues/2)
 	flags := netlink.TUNTAP_VNET_HDR | netlink.TUNTAP_NO_PI
 	if queuePairs == 1 {
@@ -701,8 +704,20 @@ func createTap(name string, queues, mtu int) (netlink.Link, error) {
 	if err := netlink.LinkAdd(tap); err != nil {
 		return nil, fmt.Errorf("create TAP %s: %w", name, err)
 	}
+	var ownerErr error
+	if len(tap.Fds) > 0 {
+		if ownerUID > 0 {
+			ownerErr = errors.Join(ownerErr, unix.IoctlSetInt(int(tap.Fds[0].Fd()), unix.TUNSETOWNER, int(ownerUID)))
+		}
+		if ownerGID > 0 {
+			ownerErr = errors.Join(ownerErr, unix.IoctlSetInt(int(tap.Fds[0].Fd()), unix.TUNSETGROUP, int(ownerGID)))
+		}
+	}
 	for _, descriptor := range tap.Fds {
 		_ = descriptor.Close()
+	}
+	if ownerErr != nil {
+		return nil, fmt.Errorf("set TAP %s owner: %w", name, ownerErr)
 	}
 	link := netlink.Link(tap)
 	if tap.Attrs().Index == 0 {

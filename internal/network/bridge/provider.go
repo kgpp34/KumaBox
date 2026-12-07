@@ -23,6 +23,10 @@ type Options struct {
 	// LeaseDir stores one small allocation record per bridge IP. It must be
 	// on persistent storage so restart/recovery keeps guest addresses stable.
 	LeaseDir string
+	// OwnerUID and OwnerGID grant an unprivileged VMM TUNSETIFF ownership on
+	// created bridge TAPs without CAP_NET_ADMIN. Zero leaves ownership at root.
+	OwnerUID uint32
+	OwnerGID uint32
 }
 
 // Validate rejects ambiguous provider configuration before it is registered.
@@ -53,6 +57,8 @@ type Provider struct {
 	prefix    string
 	queueSize int
 	leaseDir  string
+	ownerUID  uint32
+	ownerGID  uint32
 }
 
 // Type returns the durable backend identity.
