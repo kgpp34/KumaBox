@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/errdefs"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
 	"github.com/kumabox/kumabox/internal/types"
 )
@@ -41,11 +42,19 @@ func (s *MaintenanceService) CollectWithPolicy(ctx context.Context, policy Snaps
 	if err != nil {
 		return report, err
 	}
+	pins, err := s.snapshots.ListPins(ctx)
+	if err != nil {
+		return report, err
+	}
+	pinned := make(map[types.SnapshotID]bool, len(pins))
+	for _, pin := range pins {
+		pinned[pin.SnapshotID] = true
+	}
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	candidates := pickSnapshotEvictions(records, policy, now)
+	candidates := pickSnapshotEvictions(records, pinned, policy, now)
 	var failures []error
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -75,8 +84,10 @@ type snapshotEviction struct {
 }
 
 // pickSnapshotEvictions applies each limit independently. A snapshot survives
-// only if it passes every requested limit; ties resolve by immutable ID.
-func pickSnapshotEvictions(records []types.Snapshot, policy SnapshotEvictionPolicy, now time.Time) []snapshotEviction {
+// only if it passes every requested limit or holds an active durable pin; ties
+// resolve by immutable ID. Pinned snapshots still count toward total disk usage
+// for MaxSize while remaining ineligible for eviction.
+func pickSnapshotEvictions(records []types.Snapshot, pinned map[types.SnapshotID]bool, policy SnapshotEvictionPolicy, now time.Time) []snapshotEviction {
 	sorted := slices.Clone(records)
 	slices.SortFunc(sorted, func(left, right types.Snapshot) int {
 		if order := left.LastAccessedAt.Compare(right.LastAccessedAt); order != 0 {
@@ -87,12 +98,18 @@ func pickSnapshotEvictions(records []types.Snapshot, policy SnapshotEvictionPoli
 	reasons := make(map[types.SnapshotID][]string, len(sorted))
 	if policy.KeepLast == 0 && policy.MaxAge == 0 && policy.MaxSize == 0 {
 		for _, record := range sorted {
+			if pinned[record.ID] {
+				continue
+			}
 			reasons[record.ID] = []string{"lru-all"}
 		}
 	}
 	if policy.MaxAge > 0 {
 		cutoff := now.Add(-policy.MaxAge)
 		for _, record := range sorted {
+			if pinned[record.ID] {
+				continue
+			}
 			if record.LastAccessedAt.Before(cutoff) {
 				reasons[record.ID] = append(reasons[record.ID], "lru-age")
 			}
@@ -100,6 +117,9 @@ func pickSnapshotEvictions(records []types.Snapshot, policy SnapshotEvictionPoli
 	}
 	if policy.KeepLast > 0 && len(sorted) > policy.KeepLast {
 		for _, record := range sorted[:len(sorted)-policy.KeepLast] {
+			if pinned[record.ID] {
+				continue
+			}
 			reasons[record.ID] = append(reasons[record.ID], "lru-keep")
 		}
 	}
@@ -112,6 +132,9 @@ func pickSnapshotEvictions(records []types.Snapshot, policy SnapshotEvictionPoli
 		for _, record := range sorted {
 			if total.Cmp(limit) <= 0 {
 				break
+			}
+			if pinned[record.ID] {
+				continue
 			}
 			reasons[record.ID] = append(reasons[record.ID], "lru-size")
 			total.Sub(total, big.NewInt(record.Size))
@@ -126,8 +149,9 @@ func pickSnapshotEvictions(records []types.Snapshot, policy SnapshotEvictionPoli
 	return candidates
 }
 
-// evictSnapshot fences a selected access time under the snapshot lock before
-// committing a deletion tombstone. A newer access causes a harmless skip.
+// evictSnapshot fences a selected access time and pin state under the snapshot
+// lock before committing a deletion tombstone. A newer access or active pin
+// causes a harmless skip.
 func (s *MaintenanceService) evictSnapshot(ctx context.Context, selected types.Snapshot, dryRun bool) (acted, busy bool, returnErr error) {
 	path, err := s.paths.Lock(selected.ID)
 	if err != nil {
@@ -155,10 +179,20 @@ func (s *MaintenanceService) evictSnapshot(ctx context.Context, selected types.S
 	if !current.LastAccessedAt.Equal(selected.LastAccessedAt) || current.Size != selected.Size {
 		return false, false, nil
 	}
+	pins, err := s.snapshots.PinsFor(ctx, selected.ID)
+	if err != nil {
+		return false, false, err
+	}
+	if len(pins) > 0 {
+		return false, false, nil
+	}
 	if dryRun {
 		return true, false, nil
 	}
 	if _, err := s.snapshots.BeginDelete(ctx, selected.ID.String()); err != nil {
+		if code, ok := errdefs.CodeOf(err); ok && code == errdefs.CodeReferenced {
+			return false, false, nil
+		}
 		return false, false, err
 	}
 	remove = true

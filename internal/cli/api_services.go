@@ -46,6 +46,10 @@ func (a apiSandboxService) Exec(ctx context.Context, ref string, command types.C
 	return a.service.Exec(ctx, ref, command, stdin, stdout, stderr)
 }
 
+func (a apiSandboxService) SetNetworkPolicy(ctx context.Context, ref string, policy *types.NetworkPolicy) (types.Sandbox, error) {
+	return a.service.SetNetworkPolicy(ctx, ref, policy)
+}
+
 type apiSnapshotService struct{ service *client.SnapshotService }
 
 func (a apiSnapshotService) Save(ctx context.Context, input api.SaveSnapshotInput) (types.Snapshot, error) {

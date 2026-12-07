@@ -58,6 +58,10 @@ func registerOperations(mux *http.ServeMux, app *core.Application) {
 		service := app.Sandboxes.WithReporter(sandboxReporter{session})
 		return service.NetResize(ctx, p.Reference, p.Options)
 	})
+	rpc.Register(mux, "sandbox.net.policy", func(ctx context.Context, session *rpc.Session, p rpc.Target[*types.NetworkPolicy]) (any, error) {
+		service := app.Sandboxes.WithReporter(sandboxReporter{session})
+		return service.SetNetworkPolicy(ctx, p.Reference, p.Options)
+	})
 	rpc.Register(mux, "sandbox.disk.attach", func(ctx context.Context, session *rpc.Session, p rpc.Target[types.ExternalDisk]) (any, error) {
 		service := app.Sandboxes.WithReporter(sandboxReporter{session})
 		return service.AttachDisk(ctx, p.Reference, p.Options)
@@ -137,6 +141,18 @@ func registerOperations(mux *http.ServeMux, app *core.Application) {
 	rpc.Register(mux, "snapshot.remove", func(ctx context.Context, session *rpc.Session, p rpc.Ref) (any, error) {
 		service := app.Snapshots.WithReporter(snapshotReporter{session})
 		return service.Remove(ctx, p.Reference)
+	})
+	rpc.Register(mux, "snapshot.pin", func(ctx context.Context, session *rpc.Session, p rpc.Target[types.SnapshotPinOptions]) (any, error) {
+		service := app.Snapshots.WithReporter(snapshotReporter{session})
+		return service.Pin(ctx, p.Reference, p.Options)
+	})
+	rpc.Register(mux, "snapshot.unpin", func(ctx context.Context, session *rpc.Session, p rpc.Named) (any, error) {
+		service := app.Snapshots.WithReporter(snapshotReporter{session})
+		return nil, service.Unpin(ctx, p.Reference, p.Name)
+	})
+	rpc.Register(mux, "snapshot.pins", func(ctx context.Context, session *rpc.Session, p rpc.Ref) (any, error) {
+		service := app.Snapshots.WithReporter(snapshotReporter{session})
+		return service.ListPins(ctx, p.Reference)
 	})
 	rpc.Register(mux, "snapshot.clone", func(ctx context.Context, session *rpc.Session, p rpc.Target[types.CloneOptions]) (any, error) {
 		service := app.Snapshots.WithReporter(snapshotReporter{session})

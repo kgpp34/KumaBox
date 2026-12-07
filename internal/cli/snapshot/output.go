@@ -32,6 +32,8 @@ type configOutput struct {
 	SharedMemory bool   `json:"shared_memory"`
 	// CPUPolicy records host scheduling policy separately from guest shape.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy records host block I/O limits separately from guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -40,10 +42,11 @@ type configOutput struct {
 	NoBalloon bool  `json:"no_balloon,omitempty"`
 	Storage   int64 `json:"storage"`
 	// COWIOMode is inherited by clones unless explicitly overridden.
-	COWIOMode   types.DiskIOMode     `json:"cow_io_mode,omitempty"`
-	DataDisks   []types.DataDiskSpec `json:"data_disks,omitempty"`
-	NICs        int                  `json:"nics"`
-	NetworkName string               `json:"network_name,omitempty"`
+	COWIOMode     types.DiskIOMode     `json:"cow_io_mode,omitempty"`
+	DataDisks     []types.DataDiskSpec `json:"data_disks,omitempty"`
+	NICs          int                  `json:"nics"`
+	NetworkName   string               `json:"network_name,omitempty"`
+	NetworkPolicy *types.NetworkPolicy `json:"network_policy,omitempty"`
 }
 
 func result(snapshot types.Snapshot) output {
@@ -57,8 +60,8 @@ func result(snapshot types.Snapshot) output {
 		ImageDigest: snapshot.ImageDigest.String(), RegistryReference: snapshot.RegistryReference,
 		VMM: string(snapshot.VMM),
 		Config: configOutput{
-			Name: snapshot.Config.Name, CPUs: snapshot.Config.CPUs, Memory: snapshot.Config.Memory, SharedMemory: snapshot.Config.SharedMemory, CPUPolicy: snapshot.Config.CPUPolicy, HugePages: snapshot.Config.HugePages, Mergeable: snapshot.Config.Mergeable, NoBalloon: snapshot.Config.NoBalloon,
-			Storage: snapshot.Config.Storage, COWIOMode: snapshot.Config.COWIOMode, DataDisks: snapshot.Config.DataDisks, NICs: snapshot.Config.NICs, NetworkName: snapshot.Config.NetworkName,
+			Name: snapshot.Config.Name, CPUs: snapshot.Config.CPUs, Memory: snapshot.Config.Memory, SharedMemory: snapshot.Config.SharedMemory, CPUPolicy: snapshot.Config.CPUPolicy, IOPolicy: snapshot.Config.IOPolicy, HugePages: snapshot.Config.HugePages, Mergeable: snapshot.Config.Mergeable, NoBalloon: snapshot.Config.NoBalloon,
+			Storage: snapshot.Config.Storage, COWIOMode: snapshot.Config.COWIOMode, DataDisks: snapshot.Config.DataDisks, NICs: snapshot.Config.NICs, NetworkName: snapshot.Config.NetworkName, NetworkPolicy: snapshot.Config.NetworkPolicy.Clone(),
 		},
 		Size: snapshot.Size, CreatedAt: snapshot.CreatedAt.UTC(), LastAccessedAt: lastAccessed.UTC(),
 	}
@@ -102,6 +105,36 @@ func writeTable(writer io.Writer, snapshots []types.Snapshot) error {
 			snapshot.ID, snapshot.Name, snapshot.SandboxID, snapshot.Config.CPUs,
 			formatIECBytes(snapshot.Config.Memory), formatIECBytes(snapshot.Size), snapshot.Description,
 			snapshot.CreatedAt.UTC().Format(time.RFC3339), lastAccessed.UTC().Format(time.RFC3339),
+		); err != nil {
+			return err
+		}
+	}
+	return table.Flush()
+}
+
+func writePinJSON(writer io.Writer, pin types.SnapshotPin) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(pin)
+}
+
+func writePinListJSON(writer io.Writer, pins []types.SnapshotPin) error {
+	if pins == nil {
+		pins = []types.SnapshotPin{}
+	}
+	encoder := json.NewEncoder(writer)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(pins)
+}
+
+func writePinTable(writer io.Writer, pins []types.SnapshotPin) error {
+	table := tabwriter.NewWriter(writer, 0, 4, 2, ' ', 0)
+	if _, err := fmt.Fprintln(table, "SNAPSHOT ID\tHOLDER\tREASON\tCREATED"); err != nil {
+		return err
+	}
+	for _, pin := range pins {
+		if _, err := fmt.Fprintf(table, "%s\t%s\t%s\t%s\n",
+			pin.SnapshotID, pin.Holder, pin.Reason, pin.CreatedAt.UTC().Format(time.RFC3339),
 		); err != nil {
 			return err
 		}

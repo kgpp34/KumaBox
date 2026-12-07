@@ -2,13 +2,17 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/agent"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/images"
@@ -18,6 +22,47 @@ import (
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
+
+const slowCloneWarn = 500 * time.Millisecond
+
+type cloneTimings struct {
+	started     time.Time
+	resolve     time.Duration
+	create      time.Duration
+	beginStart  time.Duration
+	prepare     time.Duration
+	vmmClone    time.Duration
+	guestInit   time.Duration
+	markRunning time.Duration
+	touch       time.Duration
+}
+
+func (t cloneTimings) log(ctx context.Context, snapshotRef string, sandboxID types.SandboxID, failed bool) {
+	total := time.Since(t.started)
+	slow := total > slowCloneWarn
+	if !slow && !slog.Default().Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	attrs := []any{
+		"snapshot", snapshotRef,
+		"sandbox_id", sandboxID.String(),
+		"failed", failed,
+		"total", total,
+		"resolve", t.resolve,
+		"create", t.create,
+		"begin_start", t.beginStart,
+		"prepare", t.prepare,
+		"vmm_clone", t.vmmClone,
+		"guest_init", t.guestInit,
+		"mark_running", t.markRunning,
+		"touch", t.touch,
+	}
+	if slow {
+		slog.WarnContext(ctx, "slow sandbox clone", attrs...)
+		return
+	}
+	slog.DebugContext(ctx, "sandbox clone timings", attrs...)
+}
 
 // CloneOptions selects the capture source and permitted target network overrides.
 type CloneOptions = types.CloneOptions
@@ -46,6 +91,9 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err := options.MemoryMode.Validate(); err != nil {
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
+	timings := cloneTimings{started: time.Now()}
+	defer func() { timings.log(ctx, snapshotReference, result.ID, returnErr != nil) }()
+	phaseStart := timings.started
 	var capture types.Snapshot
 	var snapshotDir string
 	if options.SourceDirectory != "" {
@@ -92,6 +140,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	config := capture.Config
 	config.Name = options.Name
 	config.CPUPolicy = options.CPUPolicy
+	config.IOPolicy = options.IOPolicy
 	if options.COWIOMode != "" {
 		config.COWIOMode = options.COWIOMode
 	}
@@ -107,6 +156,13 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		config.NetworkName = options.NetworkName
 	} else if config.NICs == 0 && config.NetworkBackend != types.NetworkBackendBridge && config.NetworkBackend != types.NetworkBackendEBPF {
 		config.NetworkName = ""
+	}
+	if options.NetworkPolicy != nil {
+		if options.NetworkPolicy.IsEmpty() {
+			config.NetworkPolicy = nil
+		} else {
+			config.NetworkPolicy = options.NetworkPolicy.Clone()
+		}
 	}
 	if err := config.Validate(); err != nil {
 		return types.Sandbox{}, err
@@ -142,17 +198,28 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err := backend.Preflight(); err != nil {
 		return types.Sandbox{}, err
 	}
+	const cloneDiskHeadroom int64 = 16 << 20
+	admissionLease, err := s.lifecycle.admit(ctx, admission.Request{
+		Operation: "clone sandbox", MemoryBytes: cloneMemoryBudget(config), DiskBytes: cloneDiskHeadroom, NeedsRunningVM: true,
+	})
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer admissionLease.Release()
 	if options.Pull {
 		if err := s.ensureCloneImage(ctx, capture); err != nil {
 			return types.Sandbox{}, err
 		}
 	}
+	timings.resolve = time.Since(phaseStart)
+	phaseStart = time.Now()
 	if err := s.reporter.Status("creating clone identity and network"); err != nil {
 		return types.Sandbox{}, err
 	}
 	created, err := s.lifecycle.createFromSnapshot(ctx, CreateSandboxRequest{
 		ImageReference: capture.ImageDigest.String(), Config: config, VMM: capture.VMM,
 	}, cloneDiskOrigin{cowPath: snapshotCOW, dataDirectory: snapshotDir, inheritedDataCount: len(capture.Config.DataDisks)})
+	timings.create = time.Since(phaseStart)
 	if err != nil {
 		return created, err
 	}
@@ -168,6 +235,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		_, removeErr := s.lifecycle.Remove(cleanupCtx, created.ID.String())
 		returnErr = errors.Join(returnErr, removeErr)
 	}()
+	phaseStart = time.Now()
 	sandboxLockPath, err := s.sandboxPaths.Lock(created.ID)
 	if err != nil {
 		return created, err
@@ -181,6 +249,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		return created, err
 	}
 	starting, err := s.sandboxes.BeginStart(ctx, created.ID, created.Generation, s.now().UTC())
+	timings.beginStart = time.Since(phaseStart)
 	if err != nil {
 		return created, err
 	}
@@ -188,6 +257,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	result = starting
 	// createFromSnapshot just provisioned and enabled this sandbox's network
 	// within the same operation; only subsequent Start/GC retries need Recover.
+	phaseStart = time.Now()
 	image, err := s.images.WithAvailable(ctx, capture.ImageDigest.String(), func(types.Image) error { return nil })
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "resolve image", err, vmm.Process{})
@@ -204,29 +274,41 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, vmm.Process{})
 	}
 	imageDisks, dataDisks, err := cloneDiskBindings(launch, len(config.DataDisks))
+	timings.prepare = time.Since(phaseStart)
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "clone disk bindings", err, vmm.Process{})
 	}
 	inheritedCount := len(capture.Config.DataDisks)
+	phaseStart = time.Now()
 	process, err := cloner.Clone(ctx, vmm.ClonePlan{
 		RestorePlan: vmm.RestorePlan{
-			SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy,
+			SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy, IOPolicy: starting.Config.IOPolicy,
 			Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
 		}, WritableDisk: liveCOW, COWIOMode: starting.Config.COWIOMode, ImageDisks: imageDisks,
 		DataDisks: dataDisks[:inheritedCount], NewDataDisks: dataDisks[inheritedCount:],
 		Kernel: launch.Kernel, Initrd: launch.Initrd,
 	})
+	timings.vmmClone = time.Since(phaseStart)
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "clone VMM", err, process)
 	}
 	var reseedErr error
-	if !options.SkipReseed {
+	phaseStart = time.Now()
+	switch {
+	case !options.SkipReseed && options.WaitForNetwork:
+		if err := s.reporter.Status("initializing cloned guest identity and network"); err != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
+		}
+		reseedErr, err = s.initializeClonedGuest(ctx, backend, process, starting, s.lifecycle.reseedOptions(true))
+		if err != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "configure guest", err, process)
+		}
+	case !options.SkipReseed:
 		if err := s.reporter.Status("reseed cloned guest"); err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
 		}
 		reseedErr = reseedProcess(ctx, backend, process, s.lifecycle.reseedOptions(true))
-	}
-	if options.WaitForNetwork {
+	case options.WaitForNetwork:
 		if err := s.reporter.Status("configuring guest identity and network"); err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
 		}
@@ -234,13 +316,19 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "configure guest", err, process)
 		}
 	}
+	timings.guestInit = time.Since(phaseStart)
+	phaseStart = time.Now()
 	running, err := s.sandboxes.MarkRunning(ctx, starting.ID, starting.Generation, s.now().UTC())
+	timings.markRunning = time.Since(phaseStart)
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "commit running", err, process)
 	}
 	if options.SourceDirectory == "" {
-		if _, err := s.snapshots.Touch(ctx, capture.ID, s.now().UTC()); err != nil {
-			return running, errdefs.WithContext(err, errdefs.ContextInfo{
+		phaseStart = time.Now()
+		_, touchErr := s.snapshots.Touch(ctx, capture.ID, s.now().UTC())
+		timings.touch = time.Since(phaseStart)
+		if touchErr != nil {
+			return running, errdefs.WithContext(touchErr, errdefs.ContextInfo{
 				Operation: "clone sandbox",
 				Entity:    options.Name,
 				Phase:     "record snapshot access",
@@ -310,6 +398,48 @@ const (
 	guestAgentConnectInitialRetry = 2 * time.Millisecond
 	guestAgentConnectMaxRetry     = 25 * time.Millisecond
 )
+
+// initializeClonedGuest performs guest reseed and network configuration over a
+// single vsock connection, falling back to separate calls on older guest agents.
+func (s *SnapshotService) initializeClonedGuest(ctx context.Context, backend vmm.Backend, process vmm.Process, record types.Sandbox, options agent.ReseedOptions) (reseedErr, err error) {
+	configuration, err := guestNetworkConfig(record, s.dnsServers)
+	if err != nil {
+		return nil, err
+	}
+	entropy := make([]byte, 32)
+	if _, err := rand.Read(entropy); err != nil {
+		return nil, fmt.Errorf("generate host entropy: %w", err)
+	}
+	defer clear(entropy)
+	connectCtx, cancel := context.WithTimeout(ctx, s.configuration.Network.GuestAgentTimeout)
+	defer cancel()
+	delay := guestAgentConnectInitialRetry
+	var connection io.ReadWriteCloser
+	for {
+		connection, err = backend.DialVsock(connectCtx, process, agent.Port)
+		if err == nil {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-connectCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("guest agent unavailable after clone: %w", errors.Join(err, connectCtx.Err()))
+		case <-timer.C:
+			delay = min(delay*2, guestAgentConnectMaxRetry)
+		}
+	}
+	reseedErr, err = agent.InitGuest(ctx, connection, entropy, options, configuration)
+	closeErr := connection.Close()
+	if errors.Is(err, agent.ErrInitGuestUnsupported) {
+		reseedErr = reseedProcess(ctx, backend, process, options)
+		return reseedErr, errors.Join(s.configureCloneGuest(ctx, backend, process, record), closeErr)
+	}
+	return reseedErr, errors.Join(err, closeErr)
+}
 
 // configureCloneGuest applies the new MAC/IP map over vsock, which remains
 // available even before the clone has a working guest network.

@@ -106,6 +106,16 @@ func (f *fakeCatalog) UpdateNetwork(_ context.Context, _ types.SandboxID, expect
 	return f.record, nil
 }
 
+func (f *fakeCatalog) UpdateNetworkPolicy(_ context.Context, _ types.SandboxID, expected uint64, policy *types.NetworkPolicy, updated time.Time) (types.Sandbox, error) {
+	*f.steps = append(*f.steps, "network-policy-update")
+	if f.record.Generation != expected {
+		return types.Sandbox{}, errors.New("wrong generation")
+	}
+	f.record.Config.NetworkPolicy = policy.Clone()
+	f.record.UpdatedAt = updated
+	return f.record, nil
+}
+
 func (f *fakeCatalog) MarkStartError(_ context.Context, _ types.SandboxID, expected uint64, failure types.SandboxFailure, updated time.Time) (types.Sandbox, error) {
 	*f.steps = append(*f.steps, "start-error")
 	if f.record.State != types.SandboxStateStarting || f.record.Generation != expected {

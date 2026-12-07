@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
+	"github.com/kumabox/kumabox/internal/agent"
 	"github.com/kumabox/kumabox/internal/config"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/storage"
@@ -180,4 +183,80 @@ func TestCloneSkipsRedundantRecoverNetwork(t *testing.T) {
 	if slices.Contains(*steps, "network-recover") {
 		t.Fatalf("unexpected redundant network-recover during fresh clone, steps = %v", *steps)
 	}
+}
+
+type scriptedGuestRuntime struct {
+	*fakeRuntime
+	mu       sync.Mutex
+	dials    int
+	requests []string
+	handler  func(agent.Message) agent.Message
+}
+
+func (r *scriptedGuestRuntime) DialVsock(_ context.Context, _ vmm.Process, _ uint32) (io.ReadWriteCloser, error) {
+	r.mu.Lock()
+	r.dials++
+	r.mu.Unlock()
+	host, guest := net.Pipe()
+	go func() {
+		defer guest.Close() //nolint:errcheck
+		message, err := agent.NewDecoder(guest).Decode()
+		if err != nil {
+			return
+		}
+		r.mu.Lock()
+		r.requests = append(r.requests, message.Type)
+		r.mu.Unlock()
+		_ = agent.NewEncoder(guest).Encode(r.handler(message))
+	}()
+	return host, nil
+}
+
+func TestInitializeClonedGuestUsesSingleRoundTripAndFallsBackForOldAgent(t *testing.T) {
+	record := types.Sandbox{
+		Config: types.SandboxConfig{Name: "clone-box", CPUs: 1, Memory: types.DefaultSandboxMemory, Storage: types.DefaultSandboxStorage},
+	}
+	t.Run("combined init uses one dial", func(t *testing.T) {
+		service, _, _ := newTestSnapshotService(t)
+		rt := &scriptedGuestRuntime{
+			fakeRuntime: &fakeRuntime{},
+			handler: func(message agent.Message) agent.Message {
+				if message.Type != agent.MessageInitGuest || message.Network == nil || !message.RegenMachineID {
+					return agent.Message{Type: agent.MessageError, Message: "unexpected request"}
+				}
+				return agent.Message{Type: agent.MessageExit}
+			},
+		}
+		reseedErr, err := service.initializeClonedGuest(t.Context(), rt, vmm.Process{}, record, agent.ReseedOptions{RegenerateMachineID: true})
+		if err != nil || reseedErr != nil {
+			t.Fatalf("initializeClonedGuest() = (%v, %v), want (nil, nil)", reseedErr, err)
+		}
+		if rt.dials != 1 || !slices.Equal(rt.requests, []string{agent.MessageInitGuest}) {
+			t.Fatalf("dials=%d requests=%v, want 1 [init_guest]", rt.dials, rt.requests)
+		}
+	})
+	t.Run("old agent falls back to reseed and configure_network", func(t *testing.T) {
+		service, _, _ := newTestSnapshotService(t)
+		rt := &scriptedGuestRuntime{
+			fakeRuntime: &fakeRuntime{},
+			handler: func(message agent.Message) agent.Message {
+				switch message.Type {
+				case agent.MessageInitGuest:
+					return agent.Message{Type: agent.MessageError, Message: `expected first frame type "exec", got "init_guest"`}
+				case agent.MessageReseed, agent.MessageConfigureNetwork:
+					return agent.Message{Type: agent.MessageExit}
+				default:
+					return agent.Message{Type: agent.MessageError, Message: "unexpected type"}
+				}
+			},
+		}
+		reseedErr, err := service.initializeClonedGuest(t.Context(), rt, vmm.Process{}, record, agent.ReseedOptions{RegenerateMachineID: true})
+		if err != nil || reseedErr != nil {
+			t.Fatalf("fallback initializeClonedGuest() = (%v, %v), want (nil, nil)", reseedErr, err)
+		}
+		want := []string{agent.MessageInitGuest, agent.MessageReseed, agent.MessageConfigureNetwork}
+		if rt.dials != 3 || !slices.Equal(rt.requests, want) {
+			t.Fatalf("dials=%d requests=%v, want 3 %v", rt.dials, rt.requests, want)
+		}
+	})
 }

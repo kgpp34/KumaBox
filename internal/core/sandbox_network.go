@@ -14,6 +14,66 @@ import (
 	"github.com/kumabox/kumabox/internal/vmm"
 )
 
+// SetNetworkPolicy validates, persists, and atomically applies per-sandbox eBPF
+// IPv4 egress rules. Passing a nil or empty policy clears custom egress rules.
+func (s *SandboxService) SetNetworkPolicy(ctx context.Context, reference string, policy *types.NetworkPolicy) (result types.Sandbox, returnErr error) {
+	if s == nil || s.dependencies.catalog == nil || s.dependencies.networks == nil || s.dependencies.now == nil {
+		return types.Sandbox{}, errors.New("sandbox service is not configured")
+	}
+	if reference == "" {
+		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("SANDBOX must not be empty"))
+	}
+	if err := policy.Validate(); err != nil {
+		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	record, unlock, err := s.lockExistingSandbox(ctx, sandboxLockRequest{
+		reference: reference, operation: "update sandbox network policy", retryHint: "retry network policy update",
+	})
+	if err != nil {
+		return types.Sandbox{}, err
+	}
+	defer func() { returnErr = errors.Join(returnErr, unlock()) }()
+
+	switch record.State {
+	case types.SandboxStateCreated, types.SandboxStateRunning, types.SandboxStateStopped:
+	default:
+		return record, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, fmt.Errorf("sandbox %s in state %s cannot update network policy", record.ID, record.State))
+	}
+	backend := record.Network.Backend
+	if backend == "" {
+		backend = record.Config.NetworkBackend
+	}
+	if backend == "" {
+		backend = s.dependencies.defaultNetwork
+	}
+	if !policy.IsEmpty() && backend != types.NetworkBackendEBPF {
+		return record, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, fmt.Errorf("network policy requires the ebpf backend, sandbox uses %s", backend))
+	}
+	if len(record.Network.Interfaces) > 0 {
+		provider, err := s.dependencies.networks.Provider(backend)
+		if err != nil {
+			return record, err
+		}
+		updater, ok := provider.(network.PolicyUpdater)
+		if !ok {
+			return record, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("network backend %s does not support live network policy updates", backend))
+		}
+		if err := updater.SetPolicy(ctx, record.ID, record.Network.Interfaces, policy); err != nil {
+			return record, errdefs.WithContext(err, errdefs.ContextInfo{
+				Operation: "update sandbox network policy",
+				Entity:    reference,
+				Phase:     "apply data plane policy",
+				Action:    "inspect eBPF networking and retry",
+			})
+		}
+	}
+	updated, err := s.dependencies.catalog.UpdateNetworkPolicy(ctx, record.ID, record.Generation, policy, s.dependencies.now().UTC())
+	if err != nil {
+		return record, err
+	}
+	return updated, nil
+}
+
 // NetConfigure applies the recorded guest identity and NIC settings to a
 // running sandbox. Clones can call this after the fast restore path returns.
 func (s *SandboxService) NetConfigure(ctx context.Context, reference string) (result types.Sandbox, returnErr error) {
@@ -192,6 +252,7 @@ func (s *SandboxService) addLiveNIC(ctx context.Context, record types.Sandbox, p
 		Index:  index,
 		Queues: network.QueueCount(record.Config.CPUs),
 		DHCP:   record.Network.Backend == types.NetworkBackendBridge && !record.Config.BridgeStatic,
+		Policy: record.Config.NetworkPolicy,
 	}
 	interfaces, err := provider.Add(ctx, record.ID, record.Config.NetworkName, spec)
 	if err != nil {

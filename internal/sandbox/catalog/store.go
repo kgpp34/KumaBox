@@ -63,6 +63,8 @@ type recordData struct {
 	SharedMemory bool `json:"shared_memory,omitempty"`
 	// CPUPolicy records host scheduling policy separately from guest shape.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy records host block I/O ceilings separately from guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -83,6 +85,8 @@ type recordData struct {
 	NetworkBackend types.NetworkBackend `json:"network_backend,omitempty"`
 	// BridgeStatic selects host-side static IPAM for bridge mode.
 	BridgeStatic bool `json:"bridge_static,omitempty"`
+	// NetworkPolicy stores optional per-sandbox eBPF egress rules.
+	NetworkPolicy *types.NetworkPolicy `json:"network_policy,omitempty"`
 	// Network is the resolved provider-to-VMM handoff.
 	Network *networkData `json:"network,omitempty"`
 	// ImageDigest pins the canonical manifest record.
@@ -337,6 +341,49 @@ func (c *Store) UpdateNetwork(ctx context.Context, id types.SandboxID, expected 
 		Operation: "resize sandbox network",
 		Entity:    id.String(),
 		Phase:     "persist network",
+		Action:    "inspect the sandbox and retry",
+	})
+}
+
+// UpdateNetworkPolicy persists a sandbox's eBPF egress policy while fencing
+// concurrent lifecycle state changes by generation.
+func (c *Store) UpdateNetworkPolicy(ctx context.Context, id types.SandboxID, expected uint64, policy *types.NetworkPolicy, updated time.Time) (types.Sandbox, error) {
+	if err := policy.Validate(); err != nil {
+		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	var result types.Sandbox
+	err := c.store.Update(ctx, func(writer metadata.Writer) error {
+		record, err := load(ctx, writer, id)
+		if err != nil {
+			return err
+		}
+		if record.Generation != expected {
+			return errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, fmt.Errorf("sandbox %s changed during network policy update", id))
+		}
+		switch record.State {
+		case types.SandboxStateCreated, types.SandboxStateRunning, types.SandboxStateStopped:
+		default:
+			return errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, fmt.Errorf("sandbox %s in state %s cannot update network policy", id, record.State))
+		}
+		if policy.IsEmpty() {
+			record.Config.NetworkPolicy = nil
+		} else {
+			record.Config.NetworkPolicy = policy.Clone()
+		}
+		record.UpdatedAt = updated
+		if err := record.Validate(); err != nil {
+			return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+		}
+		if err := putJSON(ctx, writer, CollectionSandboxes, id.String(), encode(record)); err != nil {
+			return err
+		}
+		result = record
+		return nil
+	})
+	return result, errdefs.WithContext(err, errdefs.ContextInfo{
+		Operation: "update sandbox network policy",
+		Entity:    id.String(),
+		Phase:     "persist network policy",
 		Action:    "inspect the sandbox and retry",
 	})
 }
@@ -664,9 +711,10 @@ func deleteRecord(ctx context.Context, writer metadata.Writer, record types.Sand
 func encode(record types.Sandbox) recordData {
 	data := recordData{
 		ID: record.ID.String(), Name: record.Config.Name, CPUs: record.Config.CPUs,
-		Memory: record.Config.Memory, SharedMemory: record.Config.SharedMemory, CPUPolicy: record.Config.CPUPolicy, HugePages: record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon, Storage: record.Config.Storage, COWIOMode: record.Config.COWIOMode, DataDisks: record.Config.DataDisks, NICs: record.Config.NICs,
+		Memory: record.Config.Memory, SharedMemory: record.Config.SharedMemory, CPUPolicy: record.Config.CPUPolicy, IOPolicy: record.Config.IOPolicy, HugePages: record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon, Storage: record.Config.Storage, COWIOMode: record.Config.COWIOMode, DataDisks: record.Config.DataDisks, NICs: record.Config.NICs,
 		NetworkName: record.Config.NetworkName, NetworkBackend: record.Config.NetworkBackend, BridgeStatic: record.Config.BridgeStatic,
-		ImageDigest: record.ImageDigest.String(), VMM: string(record.VMM), State: string(record.State),
+		NetworkPolicy: record.Config.NetworkPolicy.Clone(),
+		ImageDigest:   record.ImageDigest.String(), VMM: string(record.VMM), State: string(record.State),
 		Generation: record.Generation, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt,
 	}
 	if record.Network.Backend != "" {
@@ -697,8 +745,8 @@ func decode(raw []byte) (types.Sandbox, error) {
 	}
 	record := types.Sandbox{
 		ID: id, Config: types.SandboxConfig{
-			Name: data.Name, CPUs: data.CPUs, Memory: data.Memory, SharedMemory: data.SharedMemory, CPUPolicy: data.CPUPolicy, HugePages: data.HugePages, Mergeable: data.Mergeable, NoBalloon: data.NoBalloon, Storage: data.Storage, COWIOMode: data.COWIOMode, DataDisks: data.DataDisks,
-			NICs: data.NICs, NetworkName: data.NetworkName, NetworkBackend: data.NetworkBackend, BridgeStatic: data.BridgeStatic,
+			Name: data.Name, CPUs: data.CPUs, Memory: data.Memory, SharedMemory: data.SharedMemory, CPUPolicy: data.CPUPolicy, IOPolicy: data.IOPolicy, HugePages: data.HugePages, Mergeable: data.Mergeable, NoBalloon: data.NoBalloon, Storage: data.Storage, COWIOMode: data.COWIOMode, DataDisks: data.DataDisks,
+			NICs: data.NICs, NetworkName: data.NetworkName, NetworkBackend: data.NetworkBackend, BridgeStatic: data.BridgeStatic, NetworkPolicy: data.NetworkPolicy.Clone(),
 		},
 		ImageDigest: digest, VMM: types.VMMType(data.VMM), State: types.SandboxState(data.State), Generation: data.Generation,
 		CreatedAt: data.CreatedAt, UpdatedAt: data.UpdatedAt,

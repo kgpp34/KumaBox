@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 
+	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/disk"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
@@ -93,6 +94,14 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	}
 	if int(request.Config.CPUs) > runtime.NumCPU() { //nolint:gosec // Config validation bounds CPUs to a small positive value
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("requested %d vCPUs exceeds available host CPUs (%d)", request.Config.CPUs, runtime.NumCPU()))
+	}
+	if origin == nil {
+		const createDiskHeadroom int64 = 64 << 20
+		lease, admitErr := s.admit(ctx, admission.Request{Operation: "create sandbox", DiskBytes: createDiskHeadroom})
+		if admitErr != nil {
+			return types.Sandbox{}, admitErr
+		}
+		defer lease.Release()
 	}
 	if err := s.dependencies.reporter.Status("resolving and checking image"); err != nil {
 		return types.Sandbox{}, err
@@ -182,6 +191,7 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		for index := range specs {
 			specs[index].Queues = queues
 			specs[index].DHCP = backend == types.NetworkBackendBridge && !request.Config.BridgeStatic
+			specs[index].Policy = request.Config.NetworkPolicy
 		}
 		interfaces, err := networkProvider.Add(ctx, id, request.Config.NetworkName, specs...)
 		if err != nil {

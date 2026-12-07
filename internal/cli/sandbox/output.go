@@ -32,6 +32,8 @@ type sandboxOutput struct {
 	SharedMemory bool `json:"shared_memory"`
 	// CPUPolicy records host scheduling policy separately from guest shape.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy records host block I/O limits separately from guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -48,6 +50,8 @@ type sandboxOutput struct {
 	NICs int `json:"nics"`
 	// NetworkName is the resolved CNI conflist or bridge device name.
 	NetworkName string `json:"network_name,omitempty"`
+	// NetworkPolicy reports optional per-sandbox eBPF IPv4 egress rules.
+	NetworkPolicy *types.NetworkPolicy `json:"network_policy,omitempty"`
 	// Network is the resolved provider-to-VMM handoff.
 	Network *networkOutput `json:"network,omitempty"`
 	// Generation fences stale lifecycle transitions.
@@ -124,8 +128,8 @@ type removeOutput struct {
 func sandboxResult(sandbox types.Sandbox) sandboxOutput {
 	result := sandboxOutput{
 		ID: sandbox.ID.String(), Name: sandbox.Config.Name, ImageDigest: sandbox.ImageDigest.String(), VMM: string(sandbox.VMM),
-		State: string(sandbox.State), CPUs: sandbox.Config.CPUs, Memory: sandbox.Config.Memory, SharedMemory: sandbox.Config.SharedMemory, CPUPolicy: sandbox.Config.CPUPolicy, HugePages: sandbox.Config.HugePages, Mergeable: sandbox.Config.Mergeable, NoBalloon: sandbox.Config.NoBalloon,
-		Storage: sandbox.Config.Storage, COWIOMode: sandbox.Config.COWIOMode, DataDisks: sandbox.Config.DataDisks, NICs: sandbox.Config.NICs, NetworkName: sandbox.Config.NetworkName,
+		State: string(sandbox.State), CPUs: sandbox.Config.CPUs, Memory: sandbox.Config.Memory, SharedMemory: sandbox.Config.SharedMemory, CPUPolicy: sandbox.Config.CPUPolicy, IOPolicy: sandbox.Config.IOPolicy, HugePages: sandbox.Config.HugePages, Mergeable: sandbox.Config.Mergeable, NoBalloon: sandbox.Config.NoBalloon,
+		Storage: sandbox.Config.Storage, COWIOMode: sandbox.Config.COWIOMode, DataDisks: sandbox.Config.DataDisks, NICs: sandbox.Config.NICs, NetworkName: sandbox.Config.NetworkName, NetworkPolicy: sandbox.Config.NetworkPolicy.Clone(),
 		Generation: sandbox.Generation,
 		CreatedAt:  sandbox.CreatedAt.UTC(), UpdatedAt: sandbox.UpdatedAt.UTC(),
 	}

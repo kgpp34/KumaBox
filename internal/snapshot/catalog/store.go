@@ -21,11 +21,14 @@ const (
 	CollectionSnapshots metadata.Collection = "snapshots"
 	// CollectionNames maps optional human-readable names to snapshot IDs.
 	CollectionNames metadata.Collection = "snapshot_names"
+	// CollectionPins stores durable external references that prevent removal
+	// and LRU eviction of protected snapshots.
+	CollectionPins metadata.Collection = "snapshot_pins"
 )
 
 // Collections declares the record sets required by this adapter.
 func Collections() []metadata.Collection {
-	return []metadata.Collection{CollectionSnapshots, CollectionNames}
+	return []metadata.Collection{CollectionSnapshots, CollectionNames, CollectionPins}
 }
 
 // Store adapts shared metadata transactions to snapshot persistence.
@@ -120,6 +123,8 @@ type recordData struct {
 	SharedMemory      bool   `json:"shared_memory,omitempty"`
 	// CPUPolicy records host scheduling policy separately from guest shape.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy records host block I/O limits separately from guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -134,6 +139,7 @@ type recordData struct {
 	NetworkName    string               `json:"network_name,omitempty"`
 	NetworkBackend string               `json:"network_backend,omitempty"`
 	BridgeStatic   bool                 `json:"bridge_static,omitempty"`
+	NetworkPolicy  *types.NetworkPolicy `json:"network_policy,omitempty"`
 	Size           int64                `json:"size"`
 	CreatedAt      time.Time            `json:"created_at"`
 	LastAccessedAt time.Time            `json:"last_accessed_at,omitzero"`
@@ -394,6 +400,25 @@ func (s *Store) BeginDelete(ctx context.Context, reference string) (types.Snapsh
 		if record.Deleting {
 			return nil
 		}
+		pins, err := pinsForReader(ctx, writer, result.ID)
+		if err != nil {
+			return err
+		}
+		if len(pins) > 0 {
+			holders := make([]string, 0, len(pins))
+			for _, pin := range pins {
+				holders = append(holders, pin.Holder)
+			}
+			return errdefs.WithContext(
+				errdefs.New(errdefs.ClassConflict, errdefs.CodeReferenced, fmt.Errorf("snapshot %s is pinned by %s", record.ID, strings.Join(holders, ", "))),
+				errdefs.ContextInfo{
+					Operation: "remove snapshot",
+					Entity:    reference,
+					Phase:     "check pins",
+					Action:    "unpin the snapshot before removing it",
+				},
+			)
+		}
 		record.Deleting = true
 		raw, err := json.Marshal(record)
 		if err != nil {
@@ -488,8 +513,8 @@ func encode(snapshot types.Snapshot, ready bool) recordData {
 		SourceGeneration: snapshot.SourceGeneration,
 		ImageDigest:      snapshot.ImageDigest.String(), RegistryReference: snapshot.RegistryReference,
 		VMM:  string(snapshot.VMM),
-		CPUs: snapshot.Config.CPUs, Memory: snapshot.Config.Memory, SharedMemory: snapshot.Config.SharedMemory, CPUPolicy: snapshot.Config.CPUPolicy, HugePages: snapshot.Config.HugePages, Mergeable: snapshot.Config.Mergeable, NoBalloon: snapshot.Config.NoBalloon, Storage: snapshot.Config.Storage, COWIOMode: snapshot.Config.COWIOMode, DataDisks: snapshot.Config.DataDisks,
-		NICs: snapshot.Config.NICs, NetworkName: snapshot.Config.NetworkName, NetworkBackend: string(snapshot.Config.NetworkBackend), BridgeStatic: snapshot.Config.BridgeStatic,
+		CPUs: snapshot.Config.CPUs, Memory: snapshot.Config.Memory, SharedMemory: snapshot.Config.SharedMemory, CPUPolicy: snapshot.Config.CPUPolicy, IOPolicy: snapshot.Config.IOPolicy, HugePages: snapshot.Config.HugePages, Mergeable: snapshot.Config.Mergeable, NoBalloon: snapshot.Config.NoBalloon, Storage: snapshot.Config.Storage, COWIOMode: snapshot.Config.COWIOMode, DataDisks: snapshot.Config.DataDisks,
+		NICs: snapshot.Config.NICs, NetworkName: snapshot.Config.NetworkName, NetworkBackend: string(snapshot.Config.NetworkBackend), BridgeStatic: snapshot.Config.BridgeStatic, NetworkPolicy: snapshot.Config.NetworkPolicy.Clone(),
 		Size: snapshot.Size, CreatedAt: snapshot.CreatedAt.UTC(), LastAccessedAt: snapshot.LastAccessedAt.UTC(), Ready: ready,
 	}
 }
@@ -513,8 +538,8 @@ func decodeSnapshot(record recordData) (types.Snapshot, error) {
 		ImageDigest: digest, RegistryReference: record.RegistryReference,
 		VMM: types.VMMType(record.VMM), Size: record.Size,
 		Config: types.SandboxConfig{
-			Name: record.SandboxName, CPUs: record.CPUs, Memory: record.Memory, SharedMemory: record.SharedMemory, CPUPolicy: record.CPUPolicy, HugePages: record.HugePages, Mergeable: record.Mergeable, NoBalloon: record.NoBalloon, Storage: record.Storage, COWIOMode: record.COWIOMode, DataDisks: record.DataDisks,
-			NICs: record.NICs, NetworkName: record.NetworkName, NetworkBackend: types.NetworkBackend(record.NetworkBackend), BridgeStatic: record.BridgeStatic,
+			Name: record.SandboxName, CPUs: record.CPUs, Memory: record.Memory, SharedMemory: record.SharedMemory, CPUPolicy: record.CPUPolicy, IOPolicy: record.IOPolicy, HugePages: record.HugePages, Mergeable: record.Mergeable, NoBalloon: record.NoBalloon, Storage: record.Storage, COWIOMode: record.COWIOMode, DataDisks: record.DataDisks,
+			NICs: record.NICs, NetworkName: record.NetworkName, NetworkBackend: types.NetworkBackend(record.NetworkBackend), BridgeStatic: record.BridgeStatic, NetworkPolicy: record.NetworkPolicy.Clone(),
 		},
 		CreatedAt: record.CreatedAt.UTC(), LastAccessedAt: record.LastAccessedAt.UTC(),
 	}

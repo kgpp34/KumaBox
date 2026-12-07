@@ -17,7 +17,11 @@ type configProvider func() config.Config
 // NewCommand builds the snapshot command group.
 func NewCommand(configuration configProvider) *cobra.Command {
 	command := &cobra.Command{Use: "snapshot", Short: "manage sandbox snapshots"}
-	command.AddCommand(newSaveCommand(configuration), newListCommand(configuration), newInspectCommand(configuration), newRemoveCommand(configuration), newExportCommand(configuration), newImportCommand(configuration))
+	command.AddCommand(
+		newSaveCommand(configuration), newListCommand(configuration), newInspectCommand(configuration),
+		newRemoveCommand(configuration), newPinCommand(configuration), newUnpinCommand(configuration),
+		newPinsCommand(configuration), newExportCommand(configuration), newImportCommand(configuration),
+	)
 	return command
 }
 
@@ -221,5 +225,106 @@ func newRemoveCommand(configuration configProvider) *cobra.Command {
 		},
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "print the removed snapshot as indented JSON")
+	return command
+}
+
+func newPinCommand(configuration configProvider) *cobra.Command {
+	var holder, reason string
+	var asJSON bool
+	command := &cobra.Command{
+		Use:   "pin SNAPSHOT",
+		Short: "protect a snapshot from removal and LRU eviction with a durable holder pin",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) (returnErr error) {
+			service, err := client.OpenSnapshots(command.Context(), configuration(), nil)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				returnErr = errors.Join(returnErr, errdefs.WithContext(service.Close(), errdefs.ContextInfo{
+					Operation: "pin snapshot",
+					Entity:    args[0],
+					Phase:     "close client",
+					Action:    "retry pinning the snapshot",
+				}))
+			}()
+			pin, err := service.Pin(command.Context(), args[0], types.SnapshotPinOptions{Holder: holder, Reason: reason})
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writePinJSON(command.OutOrStdout(), pin)
+			}
+			return writePinTable(command.OutOrStdout(), []types.SnapshotPin{pin})
+		},
+	}
+	command.Flags().StringVar(&holder, "holder", "", "unique external owner identifier (for example template:python-3.12)")
+	command.Flags().StringVar(&reason, "reason", "", "optional operator note recorded with the pin")
+	command.Flags().BoolVar(&asJSON, "json", false, "print the pin as indented JSON")
+	_ = command.MarkFlagRequired("holder")
+	return command
+}
+
+func newUnpinCommand(configuration configProvider) *cobra.Command {
+	var holder string
+	command := &cobra.Command{
+		Use:   "unpin SNAPSHOT",
+		Short: "release a holder's durable pin on a snapshot",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) (returnErr error) {
+			service, err := client.OpenSnapshots(command.Context(), configuration(), nil)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				returnErr = errors.Join(returnErr, errdefs.WithContext(service.Close(), errdefs.ContextInfo{
+					Operation: "unpin snapshot",
+					Entity:    args[0],
+					Phase:     "close client",
+					Action:    "retry unpinning the snapshot",
+				}))
+			}()
+			return service.Unpin(command.Context(), args[0], holder)
+		},
+	}
+	command.Flags().StringVar(&holder, "holder", "", "unique external owner identifier to release")
+	_ = command.MarkFlagRequired("holder")
+	return command
+}
+
+func newPinsCommand(configuration configProvider) *cobra.Command {
+	var asJSON bool
+	command := &cobra.Command{
+		Use:   "pins [SNAPSHOT]",
+		Short: "list durable pins protecting snapshots",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(command *cobra.Command, args []string) (returnErr error) {
+			reference := ""
+			if len(args) == 1 {
+				reference = args[0]
+			}
+			service, err := client.OpenSnapshots(command.Context(), configuration(), nil)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				returnErr = errors.Join(returnErr, errdefs.WithContext(service.Close(), errdefs.ContextInfo{
+					Operation: "list snapshot pins",
+					Entity:    reference,
+					Phase:     "close client",
+					Action:    "retry the query",
+				}))
+			}()
+			pins, err := service.ListPins(command.Context(), reference)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writePinListJSON(command.OutOrStdout(), pins)
+			}
+			return writePinTable(command.OutOrStdout(), pins)
+		},
+	}
+	command.Flags().BoolVar(&asJSON, "json", false, "print pins as indented JSON")
 	return command
 }

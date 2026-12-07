@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/config"
 	"github.com/kumabox/kumabox/internal/disk"
 	"github.com/kumabox/kumabox/internal/errdefs"
@@ -51,6 +52,7 @@ type sandboxCatalog interface {
 	BeginStop(context.Context, types.SandboxID, uint64, time.Time) (types.Sandbox, error)
 	MarkStopped(context.Context, types.SandboxID, uint64, types.SandboxState, time.Time) (types.Sandbox, error)
 	UpdateNetwork(context.Context, types.SandboxID, uint64, types.NetworkSetup, string, time.Time) (types.Sandbox, error)
+	UpdateNetworkPolicy(context.Context, types.SandboxID, uint64, *types.NetworkPolicy, time.Time) (types.Sandbox, error)
 }
 
 var (
@@ -96,6 +98,8 @@ type sandboxDependencies struct {
 	machineIDSync bool
 	// dnsServers are rendered into static guest boot network parameters.
 	dnsServers []string
+	// admission enforces node-local memory, disk, PSI, and running-VM watermarks.
+	admission admission.Guard
 	// reporter emits progress independently of command results.
 	reporter SandboxReporter
 	// newID and now are replaceable in same-package tests.
@@ -188,10 +192,17 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
 	}
+	var tapOwnerUID, tapOwnerGID uint32
+	if configuration.VMM.Isolation.Enabled() {
+		tapOwnerUID = configuration.VMM.Isolation.UID
+		tapOwnerGID = configuration.VMM.Isolation.GID
+	}
 	bridgeProvider, err := bridgenet.New(bridgenet.Options{
 		TAPPrefix: "bt",
 		QueueSize: network.DefaultQueueSize,
 		LeaseDir:  bridgeLeaseDir,
+		OwnerUID:  tapOwnerUID,
+		OwnerGID:  tapOwnerGID,
 	})
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
@@ -207,6 +218,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 		Subnet: configuration.Network.EBPF.Subnet, TAPPrefix: "kt" + configuration.Network.Scope,
 		Store:    store,
 		PoolSize: configuration.Network.EBPF.TAPPoolSize, PoolQueues: configuration.Network.EBPF.TAPPoolQueues,
+		OwnerUID: tapOwnerUID, OwnerGID: tapOwnerGID, DNSServers: dnsServers,
 	})
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
@@ -223,6 +235,30 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 	}
 	imageCatalog := imagecatalog.New(store, imagecatalog.WithImageUsage(imageUsage{}))
 	sandboxCatalog := sandboxcatalog.New(store, imagecatalog.Reader{})
+	admissionGuard, err := admission.New(admission.Policy{
+		MinFreeMemory: configuration.Admission.MinFreeMemory,
+		MinFreeDisk:   configuration.Admission.MinFreeDisk,
+		MinFreeInodes: configuration.Admission.MinFreeInodes,
+		MaxRunning:    configuration.Admission.MaxRunning,
+		MaxMemoryPSI:  configuration.Admission.MaxMemoryPSI,
+		MaxIOPSI:      configuration.Admission.MaxIOPSI,
+		ProbeInterval: configuration.Admission.ProbeInterval,
+	}, configuration.Paths.Data, func(ctx context.Context) (int, error) {
+		records, listErr := sandboxCatalog.List(ctx)
+		if listErr != nil {
+			return 0, listErr
+		}
+		active := 0
+		for _, record := range records {
+			if record.State == types.SandboxStateStarting || record.State == types.SandboxStateRunning {
+				active++
+			}
+		}
+		return active, nil
+	})
+	if err != nil {
+		return nil, errors.Join(err, networks.Close(), store.Close())
+	}
 	service, err := newSandboxService(sandboxDependencies{
 		roots: configuration.Paths, paths: sandboxPaths, imagePaths: imagePaths, images: images.NewGuard(imagePaths, imageCatalog),
 		catalog: sandboxCatalog, disks: disks, networks: networks, runtimes: runtimes, reporter: reporter,
@@ -231,6 +267,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 		stopTimeout:    configuration.Sandbox.StopTimeout,
 		machineIDSync:  configuration.Sandbox.MachineIDSync,
 		dnsServers:     dnsServers,
+		admission:      admissionGuard,
 	})
 	if err != nil {
 		return nil, errors.Join(err, networks.Close(), store.Close())
@@ -334,3 +371,26 @@ type discardReporter struct{}
 
 func (discardReporter) Status(string) error           { return nil }
 func (discardReporter) Committed(types.Sandbox) error { return nil }
+
+type noopAdmissionLease struct{}
+
+func (noopAdmissionLease) Release() {}
+
+func (s *SandboxService) admit(ctx context.Context, req admission.Request) (admission.Lease, error) {
+	if s == nil || s.dependencies.admission == nil {
+		return noopAdmissionLease{}, nil
+	}
+	return s.dependencies.admission.Admit(ctx, req)
+}
+
+func startMemoryBudget(cfg types.SandboxConfig) int64 {
+	if cfg.NoBalloon {
+		return cfg.Memory
+	}
+	return max(int64(0), cfg.Memory-types.DefaultBalloonSize(cfg.Memory))
+}
+
+func cloneMemoryBudget(cfg types.SandboxConfig) int64 {
+	const cowPrivateHeadroom int64 = 64 << 20
+	return min(startMemoryBudget(cfg), cowPrivateHeadroom)
+}

@@ -21,6 +21,10 @@ type CreateSandboxRequest struct {
 	SharedMemory bool    `json:"shared_memory,omitempty"`
 	// CPUPolicy controls host scheduling independently of guest topology.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy controls host block I/O limits independently of guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
+	// NetworkPolicy defines optional per-sandbox eBPF IPv4 egress rules.
+	NetworkPolicy *types.NetworkPolicy `json:"network_policy,omitempty"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -67,6 +71,10 @@ type Sandbox struct {
 	SharedMemory bool   `json:"shared_memory"`
 	// CPUPolicy controls host scheduling independently of guest topology.
 	CPUPolicy types.CPUPolicy `json:"cpu_policy,omitzero"`
+	// IOPolicy controls host block I/O limits independently of guest disks.
+	IOPolicy types.IOPolicy `json:"io_policy,omitzero"`
+	// NetworkPolicy defines optional per-sandbox eBPF IPv4 egress rules.
+	NetworkPolicy *types.NetworkPolicy `json:"network_policy,omitempty"`
 	// HugePages selects hugetlb-backed guest memory.
 	HugePages bool `json:"hugepages,omitempty"`
 	// Mergeable opts private guest memory into host KSM.
@@ -153,8 +161,9 @@ func sandboxRecord(record types.Sandbox) Sandbox {
 		ID: record.ID.String(), Name: record.Config.Name, ImageDigest: record.ImageDigest.String(),
 		VMM: string(record.VMM), State: string(record.State), CPUs: record.Config.CPUs,
 		Memory: record.Config.Memory, Storage: record.Config.Storage, NICs: record.Config.NICs,
-		Network: record.Config.NetworkName, SharedMemory: record.Config.SharedMemory, CPUPolicy: record.Config.CPUPolicy,
-		HugePages: record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon,
+		Network: record.Config.NetworkName, SharedMemory: record.Config.SharedMemory, CPUPolicy: record.Config.CPUPolicy, IOPolicy: record.Config.IOPolicy,
+		NetworkPolicy: record.Config.NetworkPolicy.Clone(),
+		HugePages:     record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon,
 		DataDisks: disks, Generation: record.Generation, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt,
 	}
 }

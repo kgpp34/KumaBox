@@ -66,3 +66,35 @@ func TestEmptySnapshotOutputsUseHeadersAndArray(t *testing.T) {
 		t.Fatalf("empty JSON = %q", jsonOutput.String())
 	}
 }
+
+func TestSnapshotPinOutputs(t *testing.T) {
+	pin := types.SnapshotPin{
+		SnapshotID: types.SnapshotID("223e4567-e89b-42d3-a456-426614174000"),
+		Holder:     "template:py312",
+		Reason:     "warm pool",
+		CreatedAt:  time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC),
+	}
+	var one bytes.Buffer
+	if err := writePinJSON(&one, pin); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(one.String(), `"holder": "template:py312"`) {
+		t.Fatalf("pin JSON = %q", one.String())
+	}
+	var empty bytes.Buffer
+	if err := writePinListJSON(&empty, nil); err != nil {
+		t.Fatal(err)
+	}
+	if empty.String() != "[]\n" {
+		t.Fatalf("empty pin list JSON = %q", empty.String())
+	}
+	var table bytes.Buffer
+	if err := writePinTable(&table, []types.SnapshotPin{pin}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"SNAPSHOT ID", "HOLDER", "REASON", pin.SnapshotID.String(), "template:py312", "warm pool"} {
+		if !strings.Contains(table.String(), want) {
+			t.Fatalf("pin table missing %q:\n%s", want, table.String())
+		}
+	}
+}

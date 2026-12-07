@@ -26,6 +26,7 @@ type createOptions struct {
 	name           string
 	cpus           uint32
 	cpuPolicy      types.CPUPolicy
+	ioPolicy       types.IOPolicy
 	memory         string
 	sharedMemory   bool
 	hugePages      bool
@@ -38,7 +39,47 @@ type createOptions struct {
 	bridgeName     string
 	bridgeStatic   bool
 	networkBackend string
+	netPolicyFlags networkPolicyFlags
 	dataDisks      []string
+}
+
+type networkPolicyFlags struct {
+	allowOut     []string
+	denyOut      []string
+	blockPrivate bool
+	allowDNS     bool
+	egressRules  []string
+}
+
+func (f *networkPolicyFlags) addFlags(command *cobra.Command) {
+	command.Flags().StringArrayVar(&f.allowOut, "net-allow-out", nil, "allowed egress IPv4 CIDR (repeatable, eBPF only)")
+	command.Flags().StringArrayVar(&f.denyOut, "net-deny-out", nil, "denied egress IPv4 CIDR (repeatable, eBPF only)")
+	command.Flags().BoolVar(&f.blockPrivate, "net-block-private", false, "block egress to private RFC1918, link-local/metadata, CGNAT, and loopback CIDRs (eBPF only)")
+	command.Flags().BoolVar(&f.allowDNS, "net-allow-dns", false, "allow UDP/TCP port 53 to configured DNS servers (eBPF only)")
+	command.Flags().StringArrayVar(&f.egressRules, "net-egress-rule", nil, "egress L4 rule <allow|deny>:<cidr>[:<proto>[:<port[-port]>]] (repeatable, eBPF only)")
+}
+
+func (f networkPolicyFlags) build() (*types.NetworkPolicy, error) {
+	if len(f.allowOut) == 0 && len(f.denyOut) == 0 && !f.blockPrivate && !f.allowDNS && len(f.egressRules) == 0 {
+		return nil, nil
+	}
+	policy := &types.NetworkPolicy{
+		AllowOut:     append([]string(nil), f.allowOut...),
+		DenyOut:      append([]string(nil), f.denyOut...),
+		BlockPrivate: f.blockPrivate,
+		AllowDNS:     f.allowDNS,
+	}
+	for _, raw := range f.egressRules {
+		rule, err := types.ParseNetworkPolicyRule(raw)
+		if err != nil {
+			return nil, invalidFlag("net-egress-rule", err)
+		}
+		policy.EgressRules = append(policy.EgressRules, rule)
+	}
+	if err := policy.Validate(); err != nil {
+		return nil, invalidFlag("net-allow-out", err)
+	}
+	return policy, nil
 }
 
 // defaultCreateOptions returns the public resource defaults for a new sandbox.
@@ -51,6 +92,7 @@ func defaultCreateOptions() createOptions {
 // addFlags registers the resource shape accepted by sandbox creation commands.
 func (o *createOptions) addFlags(command *cobra.Command) {
 	addCPUFlags(command, &o.cpuPolicy)
+	addIOFlags(command, &o.ioPolicy)
 	command.Flags().StringVar(&o.name, "name", o.name, "required sandbox name")
 	command.Flags().Uint32Var(&o.cpus, "cpus", o.cpus, "number of virtual CPUs")
 	command.Flags().StringVar(&o.memory, "memory", o.memory, "guest memory (for example 1GiB)")
@@ -65,6 +107,7 @@ func (o *createOptions) addFlags(command *cobra.Command) {
 	command.Flags().StringVar(&o.networkBackend, "network-backend", "", "host network backend: ebpf (default; --bridge selects bridge)")
 	command.Flags().StringVar(&o.bridgeName, "bridge", o.bridgeName, "attach TAPs directly to this existing host bridge; guest uses DHCP (excludes --network)")
 	command.Flags().BoolVar(&o.bridgeStatic, "bridge-static", false, "allocate a static address from the bridge subnet instead of using DHCP (requires --bridge)")
+	o.netPolicyFlags.addFlags(command)
 	command.Flags().StringArrayVar(&o.dataDisks, "data-disk", nil, "managed disk: size=20GiB[,name=db][,fstype=ext4|none][,directio=on|off|auto]; repeatable")
 }
 
@@ -76,6 +119,14 @@ func addCPUFlags(command *cobra.Command, policy *types.CPUPolicy) {
 	command.Flags().Int64Var(&policy.PeriodUS, "cpu-period-us", 0, "CPU bandwidth period in microseconds (0: 100000)")
 	command.Flags().Int64Var(&policy.BurstUS, "cpu-burst-us", 0, "burst credit in microseconds (0: quota; -1: disabled)")
 	command.Flags().StringVar(&policy.CPUSet, "cpuset-cpus", "", "explicit host CPU list, such as 0-3,6 (empty: inherit)")
+}
+
+// addIOFlags exposes cgroup v2 block I/O limits for sandbox creation and cloning.
+func addIOFlags(command *cobra.Command, policy *types.IOPolicy) {
+	command.Flags().Int64Var(&policy.ReadBPS, "io-read-bps", 0, "block read bandwidth limit in bytes/sec (0: host default; -1: unlimited)")
+	command.Flags().Int64Var(&policy.WriteBPS, "io-write-bps", 0, "block write bandwidth limit in bytes/sec (0: host default; -1: unlimited)")
+	command.Flags().Int64Var(&policy.ReadIOPS, "io-read-iops", 0, "block read IOPS limit (0: host default; -1: unlimited)")
+	command.Flags().Int64Var(&policy.WriteIOPS, "io-write-iops", 0, "block write IOPS limit (0: host default; -1: unlimited)")
 }
 
 // request validates CLI values before any persistent service is opened.
@@ -127,10 +178,15 @@ func (o createOptions) request(imageReference string) (types.CreateSandboxReques
 		backend = types.NetworkBackendBridge
 		networkName = o.bridgeName
 	}
+	netPolicy, err := o.netPolicyFlags.build()
+	if err != nil {
+		return types.CreateSandboxRequest{}, err
+	}
 	sandboxConfig := types.SandboxConfig{
 		Name: o.name, CPUs: o.cpus, Memory: memoryBytes, SharedMemory: o.sharedMemory, Storage: storageBytes,
 		NICs: o.nics, NetworkName: networkName, NetworkBackend: backend, BridgeStatic: o.bridgeStatic,
-		CPUPolicy: o.cpuPolicy, HugePages: o.hugePages, Mergeable: o.mergeable, NoBalloon: o.noBalloon,
+		NetworkPolicy: netPolicy,
+		CPUPolicy:     o.cpuPolicy, IOPolicy: o.ioPolicy, HugePages: o.hugePages, Mergeable: o.mergeable, NoBalloon: o.noBalloon,
 		COWIOMode: types.DiskIOMode(o.cowIOMode),
 	}
 	requested := make([]types.DataDiskSpec, 0, len(o.dataDisks))

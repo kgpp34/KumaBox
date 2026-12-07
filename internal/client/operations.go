@@ -105,6 +105,13 @@ func (s *SandboxService) NetResize(ctx context.Context, ref string, nics int) (t
 	return result, err
 }
 
+// SetNetworkPolicy updates a sandbox's per-sandbox eBPF egress network policy.
+func (s *SandboxService) SetNetworkPolicy(ctx context.Context, ref string, policy *types.NetworkPolicy) (types.Sandbox, error) {
+	var result types.Sandbox
+	err := s.call(ctx, "net.policy", rpc.Target[*types.NetworkPolicy]{Reference: ref, Options: policy}, &result, rpc.Streams{})
+	return result, err
+}
+
 // AttachDisk submits the sandbox disk.attach operation.
 func (s *SandboxService) AttachDisk(ctx context.Context, ref string, disk types.ExternalDisk) (types.AttachedDevices, error) {
 	var result types.AttachedDevices
@@ -234,6 +241,25 @@ func (s *SnapshotService) Inspect(ctx context.Context, ref string) (types.Snapsh
 func (s *SnapshotService) Remove(ctx context.Context, ref string) (types.Snapshot, error) {
 	var result types.Snapshot
 	err := s.call(ctx, "remove", rpc.Ref{Reference: ref}, &result, rpc.Streams{})
+	return result, err
+}
+
+// Pin submits a durable snapshot pin for the given holder.
+func (s *SnapshotService) Pin(ctx context.Context, ref string, options types.SnapshotPinOptions) (types.SnapshotPin, error) {
+	var result types.SnapshotPin
+	err := s.call(ctx, "pin", rpc.Target[types.SnapshotPinOptions]{Reference: ref, Options: options}, &result, rpc.Streams{})
+	return result, err
+}
+
+// Unpin idempotently removes a durable snapshot pin for the given holder.
+func (s *SnapshotService) Unpin(ctx context.Context, ref, holder string) error {
+	return s.call(ctx, "unpin", rpc.Named{Reference: ref, Name: holder}, nil, rpc.Streams{})
+}
+
+// ListPins lists durable pins for one snapshot, or all snapshots when ref is empty.
+func (s *SnapshotService) ListPins(ctx context.Context, ref string) ([]types.SnapshotPin, error) {
+	var result []types.SnapshotPin
+	err := s.call(ctx, "pins", rpc.Ref{Reference: ref}, &result, rpc.Streams{})
 	return result, err
 }
 

@@ -21,6 +21,9 @@ func openVMMRegistry(configuration config.Config) (*vmm.Registry, error) {
 		CPUFence:       configuration.VMM.CgroupCPUs,
 		MemoryOverhead: configuration.VMM.MemoryOverhead,
 		MaxPIDs:        configuration.VMM.MaxPIDs,
+		IODevice:       configuration.VMM.IODevice,
+		IODataPath:     configuration.Paths.Data,
+		DefaultIO:      configuration.VMM.DefaultIOPolicy(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize VMM cgroups: %w", err)
@@ -32,6 +35,12 @@ func openVMMRegistry(configuration config.Config) (*vmm.Registry, error) {
 		AbortGrace:     configuration.VMM.CloudHypervisor.AbortGrace,
 		NoWatchdog:     configuration.VMM.CloudHypervisor.NoWatchdog,
 		DiskQueueSize:  configuration.VMM.CloudHypervisor.DiskQueueSize,
+		Isolation: cloudhypervisor.Isolation{
+			Enabled:  configuration.VMM.Isolation.Enabled(),
+			UID:      configuration.VMM.Isolation.UID,
+			GID:      configuration.VMM.Isolation.GID,
+			KVMGroup: configuration.VMM.Isolation.KVMGroup,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize VMM cloud-hypervisor: %w", err)

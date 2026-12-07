@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/config"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
@@ -36,6 +37,10 @@ type snapshotCatalog interface {
 	List(context.Context) ([]types.Snapshot, error)
 	BeginDelete(context.Context, string) (types.Snapshot, error)
 	FinalizeDelete(context.Context, types.SnapshotID) error
+	Pin(context.Context, string, string, string, time.Time) (types.SnapshotPin, error)
+	Unpin(context.Context, string, string) error
+	PinsFor(context.Context, types.SnapshotID) ([]types.SnapshotPin, error)
+	ListPins(context.Context) ([]types.SnapshotPin, error)
 }
 
 // SnapshotService coordinates sandbox locking, VMM capture, artifact
@@ -160,6 +165,13 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if observation.State != vmm.ProcessRunning {
 		return types.Snapshot{}, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, errors.New("sandbox has no ready VMM process to snapshot"))
 	}
+	admissionLease, err := s.lifecycle.admit(ctx, admission.Request{
+		Operation: operation, DiskBytes: record.Config.Memory,
+	})
+	if err != nil {
+		return types.Snapshot{}, err
+	}
+	defer admissionLease.Release()
 	image, err := s.images.WithAvailable(ctx, record.ImageDigest.String(), func(image types.Image) error {
 		if image.ManifestDigest != record.ImageDigest {
 			return errors.New("snapshot image differs from the sandbox pin")
@@ -418,6 +430,86 @@ func (s *SnapshotService) Inspect(ctx context.Context, reference string) (types.
 		return types.Snapshot{}, errors.New("snapshot service is not configured")
 	}
 	return s.snapshots.Resolve(ctx, reference)
+}
+
+// Pin durably binds an external holder to a ready snapshot under the snapshot's
+// shared read lock so removal and LRU eviction cannot reclaim it while pinned.
+func (s *SnapshotService) Pin(ctx context.Context, reference string, options types.SnapshotPinOptions) (result types.SnapshotPin, returnErr error) {
+	if s == nil || s.applicationState == nil || s.snapshots == nil || s.now == nil {
+		return types.SnapshotPin{}, errors.New("snapshot service is not configured")
+	}
+	if err := options.Validate(); err != nil {
+		return types.SnapshotPin{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	record, err := s.snapshots.Resolve(ctx, reference)
+	if err != nil {
+		return types.SnapshotPin{}, err
+	}
+	lockPath, err := s.paths.Lock(record.ID)
+	if err != nil {
+		return types.SnapshotPin{}, err
+	}
+	lock := filelock.New(lockPath)
+	if err := lock.RLock(ctx); err != nil {
+		return types.SnapshotPin{}, errdefs.WithContext(err, errdefs.ContextInfo{
+			Operation: "pin snapshot",
+			Entity:    reference,
+			Phase:     "lock",
+			Action:    "retry pinning the snapshot",
+		})
+	}
+	defer func() { returnErr = errors.Join(returnErr, lock.Unlock(context.WithoutCancel(ctx))) }()
+	return s.snapshots.Pin(ctx, record.ID.String(), options.Holder, options.Reason, s.now().UTC())
+}
+
+// Unpin idempotently releases a holder's durable pin on a snapshot.
+func (s *SnapshotService) Unpin(ctx context.Context, reference, holder string) (returnErr error) {
+	if s == nil || s.applicationState == nil || s.snapshots == nil {
+		return errors.New("snapshot service is not configured")
+	}
+	if err := types.ValidateSnapshotPinHolder(holder); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	record, err := s.snapshots.Resolve(ctx, reference)
+	if err != nil {
+		if code, ok := errdefs.CodeOf(err); ok && code == errdefs.CodeNotFound {
+			if _, parseErr := types.ParseSnapshotID(reference); parseErr == nil {
+				return s.snapshots.Unpin(ctx, reference, holder)
+			}
+		}
+		return err
+	}
+	lockPath, err := s.paths.Lock(record.ID)
+	if err != nil {
+		return err
+	}
+	lock := filelock.New(lockPath)
+	if err := lock.RLock(ctx); err != nil {
+		return errdefs.WithContext(err, errdefs.ContextInfo{
+			Operation: "unpin snapshot",
+			Entity:    reference,
+			Phase:     "lock",
+			Action:    "retry unpinning the snapshot",
+		})
+	}
+	defer func() { returnErr = errors.Join(returnErr, lock.Unlock(context.WithoutCancel(ctx))) }()
+	return s.snapshots.Unpin(ctx, record.ID.String(), holder)
+}
+
+// ListPins lists durable pins for one snapshot, or across all snapshots when
+// reference is empty.
+func (s *SnapshotService) ListPins(ctx context.Context, reference string) ([]types.SnapshotPin, error) {
+	if s == nil || s.applicationState == nil || s.snapshots == nil {
+		return nil, errors.New("snapshot service is not configured")
+	}
+	if reference == "" {
+		return s.snapshots.ListPins(ctx)
+	}
+	record, err := s.snapshots.Resolve(ctx, reference)
+	if err != nil {
+		return nil, err
+	}
+	return s.snapshots.PinsFor(ctx, record.ID)
 }
 
 // Remove records deletion intent before removing artifacts, then releases the
@@ -746,6 +838,13 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	if err := s.reporter.Status("committing starting state"); err != nil {
 		return record, err
 	}
+	admissionLease, err := s.lifecycle.admit(ctx, admission.Request{
+		Operation: "restore sandbox", MemoryBytes: cloneMemoryBudget(record.Config), NeedsRunningVM: true,
+	})
+	if err != nil {
+		return record, err
+	}
+	defer admissionLease.Release()
 	starting, err := s.sandboxes.BeginStart(ctx, record.ID, record.Generation, s.now().UTC())
 	if err != nil {
 		return record, err
@@ -770,7 +869,7 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, vmm.Process{})
 	}
 	plan := vmm.RestorePlan{
-		SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy,
+		SandboxID: starting.ID, Generation: starting.Generation, CPUs: starting.Config.CPUs, CPUPolicy: starting.Config.CPUPolicy, IOPolicy: starting.Config.IOPolicy,
 		Memory: starting.Config.Memory, SnapshotDir: snapshotDir, Network: starting.Network, MemoryMode: options.MemoryMode,
 	}
 	var process vmm.Process
@@ -798,17 +897,21 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 	if err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "restore VMM", err, process)
 	}
-	if err := s.reporter.Status("refreshing guest random state"); err != nil {
-		return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
-	}
-	reseedErr := reseedProcess(ctx, backend, process, s.lifecycle.reseedOptions(options.Force && capture.SandboxID != record.ID))
+	var reseedErr error
+	reseedOptions := s.lifecycle.reseedOptions(options.Force && capture.SandboxID != record.ID)
 	if options.SourceDirectory != "" {
-		if err := s.reporter.Status("configuring restored guest network"); err != nil {
+		if err := s.reporter.Status("initializing restored guest identity and network"); err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
 		}
-		if err := s.configureCloneGuest(ctx, backend, process, starting); err != nil {
+		reseedErr, err = s.initializeClonedGuest(ctx, backend, process, starting, reseedOptions)
+		if err != nil {
 			return starting, s.lifecycle.failStart(ctx, backend, starting, "configure guest", err, process)
 		}
+	} else {
+		if err := s.reporter.Status("refreshing guest random state"); err != nil {
+			return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)
+		}
+		reseedErr = reseedProcess(ctx, backend, process, reseedOptions)
 	}
 	if err := s.reporter.Status("committing running state"); err != nil {
 		return starting, s.lifecycle.failStart(ctx, backend, starting, "report", err, process)

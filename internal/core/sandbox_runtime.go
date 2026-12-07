@@ -9,9 +9,11 @@ import (
 	"runtime"
 	"slices"
 
+	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/agent"
 	"github.com/kumabox/kumabox/internal/disk"
 	"github.com/kumabox/kumabox/internal/errdefs"
+	"github.com/kumabox/kumabox/internal/network"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -114,6 +116,13 @@ func (s *SandboxService) Start(ctx context.Context, reference string) (result ty
 	if int(record.Config.CPUs) > runtime.NumCPU() {
 		return record, failBeforeLaunch("host capacity", errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("requested %d vCPUs exceeds available host CPUs (%d)", record.Config.CPUs, runtime.NumCPU())))
 	}
+	admissionLease, err := s.admit(ctx, admission.Request{
+		Operation: "start sandbox", MemoryBytes: startMemoryBudget(record.Config), NeedsRunningVM: true,
+	})
+	if err != nil {
+		return record, failBeforeLaunch("admission", err)
+	}
+	defer admissionLease.Release()
 	if err := s.dependencies.reporter.Status("verifying image and sandbox disk"); err != nil {
 		return record, failBeforeLaunch("report", err)
 	}
@@ -314,7 +323,7 @@ func (s *SandboxService) launchPlan(record types.Sandbox, image types.Image) (vm
 	}
 	return vmm.LaunchPlan{
 		SandboxID: record.ID, CPUs: record.Config.CPUs, Memory: record.Config.Memory, SharedMemory: record.Config.SharedMemory,
-		CPUPolicy: record.Config.CPUPolicy, HugePages: record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon,
+		CPUPolicy: record.Config.CPUPolicy, IOPolicy: record.Config.IOPolicy, HugePages: record.Config.HugePages, Mergeable: record.Config.Mergeable, NoBalloon: record.Config.NoBalloon,
 		BootProfile: image.Boot.Profile, Kernel: kernel, Initrd: initrd, Cmdline: cmdline, Disks: disks,
 		Network: record.Network,
 	}, nil
@@ -339,6 +348,11 @@ func (s *SandboxService) recoverNetwork(ctx context.Context, record types.Sandbo
 	}
 	if !slices.EqualFunc(recovered, record.Network.Interfaces, func(left, right types.NetworkInterface) bool { return reflect.DeepEqual(left, right) }) {
 		return errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, errors.New("recovered network identity differs from persisted sandbox state"))
+	}
+	if updater, ok := provider.(network.PolicyUpdater); ok {
+		if err := updater.SetPolicy(ctx, record.ID, recovered, record.Config.NetworkPolicy); err != nil {
+			return err
+		}
 	}
 	return nil
 }

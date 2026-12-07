@@ -24,6 +24,8 @@ func NewCloneCommand(configuration configProvider) *cobra.Command {
 	var memoryMode string
 	var cowIOMode string
 	var cpuPolicy types.CPUPolicy
+	var ioPolicy types.IOPolicy
+	var netPolicyFlags networkPolicyFlags
 	command := &cobra.Command{
 		Use:   "clone [SNAPSHOT] --name NAME",
 		Short: "clone a snapshot into a new running sandbox",
@@ -73,11 +75,17 @@ func NewCloneCommand(configuration configProvider) *cobra.Command {
 					Committed: committed,
 				}))
 			}()
+			netPolicy, err := netPolicyFlags.build()
+			if err != nil {
+				return err
+			}
 			options := types.CloneOptions{
 				Name: name, Pull: pull, SourceDirectory: fromDir, NetworkName: networkName,
-				DataDisks: requested, WaitForNetwork: waitNetwork, SkipReseed: false,
+				NetworkPolicy: netPolicy,
+				DataDisks:     requested, WaitForNetwork: waitNetwork, SkipReseed: false,
 				MemoryMode: types.MemoryRestoreMode(memoryMode),
 				CPUPolicy:  cpuPolicy,
+				IOPolicy:   ioPolicy,
 				COWIOMode:  types.DiskIOMode(cowIOMode),
 			}
 			if command.Flags().Changed("nics") {
@@ -105,12 +113,14 @@ func NewCloneCommand(configuration configProvider) *cobra.Command {
 	}
 	command.Flags().StringVar(&name, "name", "", "required name for the new sandbox")
 	addCPUFlags(command, &cpuPolicy)
+	addIOFlags(command, &ioPolicy)
 	command.Flags().BoolVar(&pull, "pull", false, "pull the snapshot's pinned registry image if absent")
 	command.Flags().StringVar(&fromDir, "from-dir", "", "clone from a portable snapshot directory")
 	command.Flags().StringVar(&memoryMode, "restore-mode", "auto", "memory loading: auto, copy, ondemand, or mmap (requires a compatible monitor and private memory)")
 	command.Flags().StringVar(&cowIOMode, "cow-io", "", "override root disk I/O: auto, direct, or buffered (default: inherit)")
 	command.Flags().IntVar(&nics, "nics", 0, "override the captured NIC count, including zero")
 	command.Flags().StringVar(&networkName, "network", "", "override the captured network name (default: inherit)")
+	netPolicyFlags.addFlags(command)
 	command.Flags().StringArrayVar(&dataDiskFlags, "data-disk", nil, "add a new managed disk: size=20GiB[,name=db][,fstype=ext4|none][,directio=on|off|auto]; repeatable")
 	command.Flags().BoolVar(&waitNetwork, "wait-network", false, "configure the guest identity and network before returning")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the cloned sandbox as indented JSON")

@@ -34,6 +34,12 @@ type SandboxService interface {
 	Exec(context.Context, string, types.Command, io.Reader, io.Writer, io.Writer) (int, error)
 }
 
+// NetworkPolicyService is an optional SandboxService capability for updating
+// per-sandbox eBPF egress network policy.
+type NetworkPolicyService interface {
+	SetNetworkPolicy(context.Context, string, *types.NetworkPolicy) (types.Sandbox, error)
+}
+
 // SnapshotService is the local capability required by snapshot routes.
 type SnapshotService interface {
 	Save(context.Context, SaveSnapshotInput) (types.Snapshot, error)
@@ -71,6 +77,7 @@ func NewHandler(services Services, token string) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/sandboxes/{ref}/exec", h.execSandbox)
 	mux.HandleFunc("GET /v1/sandboxes/{ref}/files", h.readSandboxFile)
 	mux.HandleFunc("POST /v1/sandboxes/{ref}/files", h.writeSandboxFile)
+	mux.HandleFunc("PUT /v1/sandboxes/{ref}/network-policy", h.setNetworkPolicy)
 	mux.HandleFunc("POST /v1/sandboxes/{ref}/restore", h.restoreSandbox)
 	mux.HandleFunc("GET /v1/snapshots", h.listSnapshots)
 	mux.HandleFunc("POST /v1/snapshots", h.saveSnapshot)
@@ -176,8 +183,9 @@ func (h *handler) createSandbox(w http.ResponseWriter, r *http.Request) {
 	config := types.SandboxConfig{
 		Name: request.Name, CPUs: types.DefaultSandboxCPUs, Memory: types.DefaultSandboxMemory,
 		Storage: types.DefaultSandboxStorage, NICs: 1, NetworkName: request.Network,
-		SharedMemory: request.SharedMemory, CPUPolicy: request.CPUPolicy,
-		HugePages: request.HugePages, Mergeable: request.Mergeable, NoBalloon: request.NoBalloon,
+		SharedMemory: request.SharedMemory, CPUPolicy: request.CPUPolicy, IOPolicy: request.IOPolicy,
+		NetworkPolicy: request.NetworkPolicy.Clone(),
+		HugePages:     request.HugePages, Mergeable: request.Mergeable, NoBalloon: request.NoBalloon,
 	}
 	if config.Name == "" {
 		id, err := types.NewSandboxID()
@@ -449,6 +457,29 @@ func (h *handler) restoreSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record, err := h.services.Snapshots.Restore(r.Context(), r.PathValue("ref"), request.Snapshot)
+	if err != nil {
+		domainFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandboxRecord(record))
+}
+
+func (h *handler) setNetworkPolicy(w http.ResponseWriter, r *http.Request) {
+	service, ok := h.services.Sandboxes.(NetworkPolicyService)
+	if !ok {
+		domainFailure(w, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, errors.New("network policy updates are not enabled on this server")))
+		return
+	}
+	var policy types.NetworkPolicy
+	if err := decode(w, r, &policy); err != nil {
+		invalidRequest(w, err)
+		return
+	}
+	var target *types.NetworkPolicy
+	if !policy.IsEmpty() {
+		target = &policy
+	}
+	record, err := service.SetNetworkPolicy(r.Context(), r.PathValue("ref"), target)
 	if err != nil {
 		domainFailure(w, err)
 		return
