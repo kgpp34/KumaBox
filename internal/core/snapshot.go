@@ -912,6 +912,7 @@ func (s *SnapshotService) RestoreWithOptions(ctx context.Context, sandboxReferen
 			var launch vmm.LaunchPlan
 			launch, err = s.lifecycle.launchPlan(starting, image)
 			if err == nil {
+				launch.Generation = starting.Generation
 				process, err = backend.Launch(ctx, launch)
 			}
 		}

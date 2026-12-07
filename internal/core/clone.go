@@ -280,6 +280,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		}
 		timings.prepare = time.Since(phaseStart)
 		phaseStart = time.Now()
+		launch.Generation = starting.Generation
 		process, err = backend.Launch(ctx, launch)
 	} else {
 		if err := s.reporter.Status("restoring private VMM state"); err != nil {

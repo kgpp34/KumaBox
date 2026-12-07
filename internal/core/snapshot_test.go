@@ -837,6 +837,9 @@ func TestFilesystemOnlySnapshotStoppedAndRestoreColdBoots(t *testing.T) {
 	if !sawLaunch {
 		t.Fatalf("filesystem-only restore did not cold-boot via Launch: %v", (*steps)[beforeRestore:])
 	}
+	if err := testRuntime(t, sandboxService).plan.Validate(); err != nil {
+		t.Fatalf("filesystem-only restore LaunchPlan invalid: %v", err)
+	}
 }
 
 func TestFilesystemOnlySnapshotRunningAndCloneColdBoots(t *testing.T) {
@@ -885,5 +888,8 @@ func TestFilesystemOnlySnapshotRunningAndCloneColdBoots(t *testing.T) {
 	}
 	if !sawLaunch {
 		t.Fatalf("filesystem-only clone did not cold-boot via Launch: %v", (*steps)[beforeClone:])
+	}
+	if err := rt.plan.Validate(); err != nil {
+		t.Fatalf("filesystem-only clone LaunchPlan invalid: %v", err)
 	}
 }
