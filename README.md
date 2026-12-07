@@ -85,8 +85,7 @@ recently acknowledged changes.
 
 CLI commands submit operations to a resident `kumabox daemon` over a local Unix
 socket. The daemon owns the metadata store, coordinates resource operations and
-supervises VMM processes. `kumabox serve` provides an authenticated HTTP API.
-Metadata is stored locally in SQLite.
+supervises VMM processes. Metadata is stored locally in SQLite.
 
 Each sandbox has a dedicated guest kernel and VMM process. Read-only EROFS image
 layers are shared; each sandbox has a private writable ext4 disk. The Rust guest
@@ -129,9 +128,10 @@ The example runs without networking. Use `kumabox --help` and
 
 ## API and SDKs
 
-The [Python and TypeScript SDKs](sdk/README.md) use the versioned HTTP API.
-The [E2B adapter](internal/api/e2b/README.md) is experimental and implements a
-subset of the protocol.
+External HTTP APIs, E2B compatibility, and reverse proxying are owned by
+[KumaBoxd](https://github.com/kgpp34/KumaBoxd) on top of `kumabox daemon`'s
+local HTTP/2 Unix-socket RPC (`/rpc/v1/`). Reference client libraries remain in
+[sdk/](sdk/README.md).
 
 ## License
 

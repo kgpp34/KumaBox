@@ -86,11 +86,3 @@ jobs:
         run: |
           npm ci --prefix sdk/typescript
           npm --prefix sdk/typescript test
-
-      - name: Test published E2B SDK compatibility
-        run: |
-          npm install --prefix /tmp/kumabox-e2b-node --no-audit --no-fund e2b@2.52.0
-          python -m pip install --target /tmp/kumabox-e2b-python e2b==2.52.0
-          KUMABOX_E2B_NODE_MODULE=/tmp/kumabox-e2b-node/node_modules/e2b \
-            KUMABOX_E2B_PYTHON_PATH=/tmp/kumabox-e2b-python \
-            go test ./internal/api/e2b -run TestPublishedE2B -v
