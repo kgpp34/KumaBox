@@ -40,6 +40,22 @@ func writeControl(directory, name, value string) error {
 	return nil
 }
 
+// Precreate allocates a never-used UUID scope. PrepareRestore still enforces
+// the actual controllers and workload limits before CLONE_INTO_CGROUP.
+func (m *Manager) Precreate(ctx context.Context, id types.SandboxID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir, err := m.scopeDir(id)
+	if err != nil {
+		return err
+	}
+	if _, err := enableHierarchy(m.parent, false, false, false, false, false); err != nil {
+		return err
+	}
+	return os.Mkdir(dir, 0o750)
+}
+
 // Prepare creates or converges a controlled leaf and opens it for
 // CLONE_INTO_CGROUP. Reusing an empty leaf makes interrupted starts retryable.
 func (m *Manager) Prepare(ctx context.Context, id types.SandboxID, limits Limits) (*os.File, error) {

@@ -112,3 +112,29 @@ func TestCreateUsesPooledDiskOnlyForDefaultStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedCloneReleasesUnusedScope(t *testing.T) {
+	t.Parallel()
+	s, steps := newTestSandboxService(t, nil)
+	s.dependencies.disks = &fakeCloneDisk{fakeDisk: fakeDisk{steps: steps}}
+	item, err := s.lockFreshID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dependencies.newID = types.NewSandboxID
+	var removed types.SandboxID
+	p := &resourcePool{
+		ready: make(chan preparedResource, 1), refill: make(chan struct{}, 1),
+		remove: func(_ context.Context, id types.SandboxID) error { removed = id; return nil },
+	}
+	p.ready <- item
+	s.dependencies.scopePool = p
+	failure := errors.New("network failed")
+	testNetwork(t, s).addErr = failure
+	_, err = s.createFromSnapshot(t.Context(), CreateSandboxRequest{ImageReference: "demo", Config: types.SandboxConfig{
+		Name: "box", CPUs: 1, NICs: 1, Memory: types.DefaultSandboxMemory, Storage: types.DefaultSandboxStorage,
+	}}, cloneDiskOrigin{cowPath: "/snap/cow.raw", dataDirectory: "/snap"})
+	if !errors.Is(err, failure) || removed != item.id {
+		t.Fatalf("err=%v removed=%s want=%s", err, removed, item.id)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kumabox/kumabox/internal/admission"
+	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/config"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
 	"github.com/kumabox/kumabox/internal/types"
@@ -33,6 +34,13 @@ type resourcePool struct {
 }
 
 func (s *SandboxService) startResourcePools(ctx context.Context, c config.Config) error {
+	if c.VMM.CgroupPoolSize > 0 {
+		scopes, err := cgroup.New(c.VMM.CgroupParent)
+		if err != nil {
+			return err
+		}
+		s.dependencies.scopePool = s.newPool(ctx, "scope", c.VMM.CgroupPoolSize, scopes.Precreate, scopes.Remove)
+	}
 	if c.Sandbox.DiskPoolSize > 0 {
 		s.dependencies.diskPool = s.newPool(ctx, "disk", c.Sandbox.DiskPoolSize, func(ctx context.Context, id types.SandboxID) error {
 			lease, err := s.admit(ctx, admission.Request{Operation: "preformat sandbox disk", DiskBytes: 64 << 20})

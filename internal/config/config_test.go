@@ -234,3 +234,27 @@ func TestVMMContainmentAndDensityConfigValidation(t *testing.T) {
 		t.Fatal("accepted invalid cgroup_cpus")
 	}
 }
+
+func TestResourcePoolConfiguration(t *testing.T) {
+	c := Default()
+	if c.Sandbox.DiskPoolSize != 0 || c.VMM.CgroupPoolSize != 0 {
+		t.Fatal("pools must be opt-in")
+	}
+	t.Setenv("KUMABOX_SANDBOX_DISK_POOL_SIZE", "2")
+	t.Setenv("KUMABOX_VMM_CGROUP_POOL_SIZE", "4")
+	c, err := NewLoader().Load("")
+	if err != nil || c.Sandbox.DiskPoolSize != 2 || c.VMM.CgroupPoolSize != 4 {
+		t.Fatalf("pool config: %d, %d, %v", c.Sandbox.DiskPoolSize, c.VMM.CgroupPoolSize, err)
+	}
+	for _, sizes := range [][2]int{{-1, 0}, {65, 0}, {0, -1}, {0, 257}} {
+		c.Sandbox.DiskPoolSize, c.VMM.CgroupPoolSize = sizes[0], sizes[1]
+		if err := c.Validate(); err == nil {
+			t.Errorf("accepted pool sizes %v", sizes)
+		}
+	}
+	c = Default()
+	c.VMM.CgroupCPUs = "auto"
+	if err := c.Validate(); err == nil {
+		t.Error("auto cannot replace the host CPU fence")
+	}
+}

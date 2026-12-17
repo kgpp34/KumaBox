@@ -119,6 +119,9 @@ sudo ./bin/kumabox clone golden --name demo-copy
 在 daemon 配置中设置 `sandbox.disk_pool_size`，可以为默认容量的冷创建预先格式化
 10 GiB 稀疏 ext4 空盘。默认值为 0，最多预备 64 块。每块盘只交付一次，未命中时按原流程创建。
 
+设置 `vmm.cgroup_pool_size` 可为快照克隆预建空的 cgroup v2，默认值为 0，最多 256 个。
+每个 cgroup 绑定一个新沙箱 ID。启动 VMM 前仍会按该沙箱的配置应用资源限制。
+
 ## API 与 SDK
 
 [Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。

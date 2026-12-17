@@ -166,6 +166,8 @@ func (n Network) NamespacePrefix() string {
 type VMM struct {
 	// Default selects the backend for newly created sandboxes.
 	Default types.VMMType `mapstructure:"default"`
+	// CgroupPoolSize prepares unused UUID-bound scopes for snapshot clones.
+	CgroupPoolSize int `mapstructure:"cgroup_pool_size"`
 	// CgroupParent contains per-sandbox VMM scopes.
 	CgroupParent string `mapstructure:"cgroup_parent"`
 	// CgroupCPUs optionally fences the parent cgroup slice to a host CPU list,
@@ -319,8 +321,8 @@ func (c *Config) Validate() error {
 	if c.Snapshots.AccessFlushInterval < 0 || c.Snapshots.AccessBufferSize <= 0 {
 		return errors.New("snapshot access interval must be nonnegative and buffer size positive")
 	}
-	if c.Sandbox.DiskPoolSize < 0 || c.Sandbox.DiskPoolSize > 64 {
-		return errors.New("sandbox.disk_pool_size must be 0..64")
+	if c.Sandbox.DiskPoolSize < 0 || c.Sandbox.DiskPoolSize > 64 || c.VMM.CgroupPoolSize < 0 || c.VMM.CgroupPoolSize > 256 {
+		return errors.New("sandbox.disk_pool_size must be 0..64 and vmm.cgroup_pool_size must be 0..256")
 	}
 	if strings.TrimSpace(c.Sandbox.Ext4Binary) == "" || c.Sandbox.CleanupTimeout <= 0 || c.Sandbox.StopTimeout <= 0 {
 		return errors.New("sandbox requires an ext4 binary and positive cleanup and stop timeouts")
@@ -437,6 +439,7 @@ func NewLoader() *Loader {
 		"snapshots.access_flush_interval": defaults.Snapshots.AccessFlushInterval,
 		"snapshots.access_buffer_size":    defaults.Snapshots.AccessBufferSize,
 		"sandbox.disk_pool_size":          defaults.Sandbox.DiskPoolSize,
+		"vmm.cgroup_pool_size":            defaults.VMM.CgroupPoolSize,
 		"sandbox.ext4_binary":             defaults.Sandbox.Ext4Binary, "sandbox.cleanup_timeout": defaults.Sandbox.CleanupTimeout,
 		"sandbox.stop_timeout":    defaults.Sandbox.StopTimeout,
 		"sandbox.machine_id_sync": defaults.Sandbox.MachineIDSync,

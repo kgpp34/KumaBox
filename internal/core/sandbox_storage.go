@@ -119,7 +119,9 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		return types.Sandbox{}, err
 	}
 	var pool *resourcePool
-	if origin == nil && request.Config.Storage == types.DefaultSandboxStorage {
+	if origin != nil {
+		pool = s.dependencies.scopePool
+	} else if request.Config.Storage == types.DefaultSandboxStorage {
 		pool = s.dependencies.diskPool
 	}
 	item, pooled := pool.take()
@@ -153,7 +155,7 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	if pooled {
 		defer func() {
 			// Once reserved the normal compensation path owns the writable disk.
-			if !reserved {
+			if !reserved || (origin != nil && returnErr != nil && result.State != types.SandboxStateCreated) {
 				returnErr = errors.Join(returnErr, pool.remove(context.WithoutCancel(ctx), id))
 			}
 		}()
@@ -365,6 +367,15 @@ func (s *SandboxService) RemoveWithOptions(
 			Action:    "retry removal to finish cleanup",
 			Committed: true,
 		})
+	}
+	// A clone can fail after Create but before the VMM claims its empty scope.
+	if pool := s.dependencies.scopePool; pool != nil {
+		if err := pool.remove(ctx, deleting.ID); err != nil {
+			return deleting, errdefs.WithContext(err, errdefs.ContextInfo{
+				Operation: "remove sandbox", Entity: reference, Phase: "scope cleanup",
+				Action: "retry removal to finish cleanup", Committed: true,
+			})
+		}
 	}
 	if err := s.dependencies.disks.Remove(ctx, deleting.ID); err != nil {
 		return deleting, errdefs.WithContext(err, errdefs.ContextInfo{

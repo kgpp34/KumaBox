@@ -69,7 +69,7 @@ type SandboxReporter interface {
 // sandboxDependencies names every adapter and policy consumed by SandboxService.
 // Keeping construction package-local avoids turning test seams into public API.
 type sandboxDependencies struct {
-	diskPool *resourcePool
+	diskPool, scopePool *resourcePool
 	// roots fence external volumes away from KumaBox-owned cleanup trees.
 	roots storage.Roots
 	// paths supplies the stable per-sandbox operation lock path.
@@ -285,7 +285,7 @@ func (s *SandboxService) Close() error {
 	if s == nil {
 		return nil
 	}
-	err := errors.Join(s.dependencies.diskPool.close(), s.dependencies.networks.Close())
+	err := errors.Join(s.dependencies.scopePool.close(), s.dependencies.diskPool.close(), s.dependencies.networks.Close())
 	if s.dependencies.store != nil {
 		err = errors.Join(err, s.dependencies.store.Close())
 	}

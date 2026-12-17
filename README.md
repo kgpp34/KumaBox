@@ -132,6 +132,10 @@ Set `sandbox.disk_pool_size` in the daemon configuration to preformat up to 64
 blank 10 GiB sparse ext4 disks for default-size cold creates. The default is 0.
 Each disk goes to one sandbox only. A miss uses normal foreground creation.
 
+Set `vmm.cgroup_pool_size` to precreate up to 256 empty cgroup v2 scopes for
+snapshot clones. The default is 0. Each scope has a fresh sandbox ID. The daemon
+still applies all workload limits before starting the VMM.
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

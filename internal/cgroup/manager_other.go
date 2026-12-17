@@ -15,6 +15,9 @@ func unsupported() error {
 	return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, errors.New("VMM cgroups require Linux cgroup v2"))
 }
 
+// Precreate rejects cgroup preallocation on non-Linux systems.
+func (*Manager) Precreate(context.Context, types.SandboxID) error { return unsupported() }
+
 // Prepare rejects VMM launch on non-Linux development hosts.
 func (*Manager) Prepare(context.Context, types.SandboxID, Limits) (*os.File, error) {
 	return nil, unsupported()
