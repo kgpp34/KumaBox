@@ -57,7 +57,7 @@ func (d *Driver) ValidateRestore(ctx context.Context, directory string, mode typ
 				return err
 			}
 			if info.Mode().IsRegular() && info.Size() > 0 {
-				_, err := d.restoreMemoryMode(ctx, filepath.Join(directory, "config.json"), mode)
+				_, err := d.memoryModeFromConfig(ctx, raw, mode)
 				return err
 			}
 		}
@@ -82,7 +82,11 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err := d.Preflight(); err != nil {
 		return vmm.Process{}, err
 	}
-	memoryMode, err := d.restoreMemoryMode(ctx, filepath.Join(plan.SnapshotDir, "config.json"), plan.MemoryMode)
+	raw, err := os.ReadFile(filepath.Join(plan.SnapshotDir, "config.json"))
+	if err != nil {
+		return vmm.Process{}, err
+	}
+	memoryMode, err := d.memoryModeFromConfig(ctx, raw, plan.MemoryMode)
 	if err != nil {
 		return vmm.Process{}, err
 	}

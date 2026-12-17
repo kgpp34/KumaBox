@@ -39,6 +39,16 @@ func (d *Driver) restoreMemoryMode(ctx context.Context, configPath string, reque
 	if err != nil {
 		return "", err
 	}
+	return d.memoryModeFromConfig(ctx, raw, requested)
+}
+
+func (d *Driver) memoryModeFromConfig(ctx context.Context, raw []byte, requested types.MemoryRestoreMode) (string, error) {
+	if err := requested.Validate(); err != nil {
+		return "", err
+	}
+	if requested == types.MemoryRestoreCopy {
+		return "", nil
+	}
 	var config struct {
 		Memory struct {
 			Size      int64 `json:"size"`
