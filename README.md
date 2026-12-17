@@ -136,6 +136,11 @@ Set `vmm.cgroup_pool_size` to precreate up to 256 empty cgroup v2 scopes for
 snapshot clones. The default is 0. Each scope has a fresh sandbox ID. The daemon
 still applies all workload limits before starting the VMM.
 
+Pass `--cpuset-cpus auto` to `run`, `create` or `clone` for load-aware placement
+within the effective host CPU set. The daemon prefers one shared last-level cache,
+then one NUMA node, then multiple nodes. CPUs can be shared. This policy does
+not bind guest memory.
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

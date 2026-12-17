@@ -101,7 +101,7 @@ func (m *Manager) prepare(ctx context.Context, id types.SandboxID, limits Limits
 	if err := os.Mkdir(directory, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("create cgroup scope: %w", err)
 	}
-	if err := placeCPUs(m.parent, directory, limits.CPUPolicy.CPUSet); err != nil {
+	if err := m.placement.assign(m.parent, directory, limits, placeCPUs); err != nil {
 		return nil, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
 	}
 	if err := writeCPULimits(directory, limits.CPUs, limits.CPUPolicy, restoring); err != nil {
@@ -264,6 +264,7 @@ func (m *Manager) Remove(ctx context.Context, id types.SandboxID) error {
 		err := os.Remove(directory)
 		switch {
 		case err == nil || errors.Is(err, fs.ErrNotExist):
+			m.placement.release(directory)
 			return nil
 		case !errors.Is(err, syscall.EBUSY) && !errors.Is(err, syscall.ENOTEMPTY):
 			return fmt.Errorf("remove cgroup scope: %w", err)

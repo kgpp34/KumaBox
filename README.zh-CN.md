@@ -122,6 +122,10 @@ sudo ./bin/kumabox clone golden --name demo-copy
 设置 `vmm.cgroup_pool_size` 可为快照克隆预建空的 cgroup v2，默认值为 0，最多 256 个。
 每个 cgroup 绑定一个新沙箱 ID。启动 VMM 前仍会按该沙箱的配置应用资源限制。
 
+给 `run`、`create` 或 `clone` 加上 `--cpuset-cpus auto`，daemon 会在宿主机允许的 CPU
+范围内按已分配负载选核，优先使用同一个末级缓存域。单个缓存域放不下时优先留在同一
+NUMA 节点。CPU 可以共享，内存分配策略保持不变。
+
 ## API 与 SDK
 
 [Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。

@@ -118,7 +118,7 @@ func addCPUFlags(command *cobra.Command, policy *types.CPUPolicy) {
 	command.Flags().Int64Var(&policy.QuotaUS, "cpu-quota-us", 0, "CPU-time budget per period (0: vCPUs times period)")
 	command.Flags().Int64Var(&policy.PeriodUS, "cpu-period-us", 0, "CPU bandwidth period in microseconds (0: 100000)")
 	command.Flags().Int64Var(&policy.BurstUS, "cpu-burst-us", 0, "burst credit in microseconds (0: quota; -1: disabled)")
-	command.Flags().StringVar(&policy.CPUSet, "cpuset-cpus", "", "explicit host CPU list, such as 0-3,6 (empty: inherit)")
+	command.Flags().StringVar(&policy.CPUSet, "cpuset-cpus", "", "host CPU list, auto for LLC/NUMA placement, or empty to inherit")
 }
 
 // addIOFlags exposes cgroup v2 block I/O limits for sandbox creation and cloning.

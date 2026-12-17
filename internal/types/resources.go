@@ -21,7 +21,7 @@ type CPUPolicy struct {
 	PeriodUS int64 `json:"period_us,omitempty"`
 	// BurstUS is saved burst credit: zero derives quota, -1 disables bursting.
 	BurstUS int64 `json:"burst_us,omitempty"`
-	// CPUSet is an explicit Linux CPU list, such as 0-3,6. Empty inherits placement.
+	// CPUSet is a Linux CPU list, or auto for cache-local placement. Empty inherits placement.
 	CPUSet string `json:"cpuset_cpus,omitempty"`
 }
 
@@ -49,8 +49,10 @@ func (p CPUPolicy) Resolve(cpus uint32) (CPUPolicy, error) {
 	if p.QuotaUS < 1_000 || p.BurstUS < -1 || p.BurstUS > p.QuotaUS {
 		return CPUPolicy{}, errors.New("cpu-quota-us must be at least 1000; cpu-burst-us must be -1, zero for the default, or at most quota")
 	}
-	if _, err := cpuRanges(p.CPUSet); err != nil {
-		return CPUPolicy{}, fmt.Errorf("cpuset-cpus: %w", err)
+	if p.CPUSet != "auto" {
+		if err := ValidateCPUSet(p.CPUSet); err != nil {
+			return CPUPolicy{}, fmt.Errorf("cpuset-cpus: %w", err)
+		}
 	}
 	return p, nil
 }
@@ -98,6 +100,27 @@ func cpuRanges(value string) ([]cpuRange, error) {
 		}
 	}
 	return merged, nil
+}
+
+// HostCPUs expands a kernel CPU list with a bound on user-controlled ranges.
+func HostCPUs(value string) ([]int, error) {
+	ranges, err := cpuRanges(value)
+	if err != nil {
+		return nil, err
+	}
+	var result []int
+	for _, r := range ranges {
+		if r.last-r.first+1 > 65536-uint64(len(result)) {
+			return nil, errors.New("CPU list exceeds host topology limits")
+		}
+		for n := r.first; n <= r.last; n++ {
+			if n > 1<<20 {
+				return nil, errors.New("CPU ID exceeds host topology limits")
+			}
+			result = append(result, int(n))
+		}
+	}
+	return result, nil
 }
 
 // ValidateCPUSet checks that value is empty or a valid Linux CPU list without

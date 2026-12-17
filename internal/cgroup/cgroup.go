@@ -62,7 +62,8 @@ type Manager struct {
 	// parent is an absolute path below the unified hierarchy.
 	parent string
 	// options holds host-wide fence and containment budgets.
-	options Options
+	options   Options
+	placement cpuPlacement
 }
 
 // New validates a cgroup parent without touching the host hierarchy.

@@ -9,6 +9,7 @@ func TestCPUPolicyResolve(t *testing.T) {
 		want  CPUPolicy
 	}{
 		{"defaults", CPUPolicy{}, CPUPolicy{Weight: 2, QuotaUS: 200_000, PeriodUS: 100_000, BurstUS: 200_000}},
+		{"auto", CPUPolicy{CPUSet: "auto"}, CPUPolicy{Weight: 2, QuotaUS: 200_000, PeriodUS: 100_000, BurstUS: 200_000, CPUSet: "auto"}},
 		{"strict", CPUPolicy{BurstUS: -1}, CPUPolicy{Weight: 2, QuotaUS: 200_000, PeriodUS: 100_000, BurstUS: -1}},
 		{"custom", CPUPolicy{Weight: 30, QuotaUS: 75_000, PeriodUS: 50_000, BurstUS: 5_000, CPUSet: "2-3"}, CPUPolicy{Weight: 30, QuotaUS: 75_000, PeriodUS: 50_000, BurstUS: 5_000, CPUSet: "2-3"}},
 	} {
@@ -30,7 +31,7 @@ func TestCPUPolicyResolve(t *testing.T) {
 		{QuotaUS: 999},
 		{BurstUS: -2},
 		{BurstUS: 200_001},
-		{CPUSet: "auto"},
+		{CPUSet: "automatic"},
 		{CPUSet: "-1"},
 		{CPUSet: "3-1"},
 		{CPUSet: "1,,2"},
