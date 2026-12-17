@@ -129,6 +129,22 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 使用显式 CPU 列表或 `auto` 时，KumaBox 将多队列可写盘的 virtio-blk 队列轮流绑定
 到实际可用的 CPU。恢复和克隆时会按目标宿主机重新绑定。
 
+### 增量内存快照
+
+通过私有内存 mmap（`CopyOnWrite`）恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时
+使用 `--incremental`。VMM 需要支持 [Cloud Hypervisor Delta 捕获](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs)。
+daemon 会在 VMM 存活期间为内存基线保留一个硬链接。缺少基线或不支持 Delta 时请求会报错。
+省略该参数可执行全量捕获。该参数与 `--filesystem-only` 互斥。
+
+```bash
+sudo ./bin/kumabox clone golden --name worker --restore-mode mmap --cpuset-cpus auto
+sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
+```
+
+KumaBox 将本次恢复以来变化的内存页合并到基线的私有副本，发布后的快照可独立恢复。
+文件系统不支持 reflink 时会回退到稀疏复制，可能增加耗时和磁盘占用。
+普通保存会先恢复 VM 运行再合并，休眠会等快照持久化成功才停机。
+
 ## API 与 SDK
 
 [Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。

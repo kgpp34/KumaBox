@@ -145,6 +145,25 @@ With an explicit CPU list or `auto`, KumaBox distributes writable virtio-blk
 queues across the effective CPUs for multi-queue disks. Restore and clone
 recompute queue affinity on the destination host.
 
+### Incremental memory capture
+
+`snapshot save` and `hibernate` accept `--incremental` after a private mmap
+restore (`CopyOnWrite`). The monitor must implement
+[Cloud Hypervisor Delta capture](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs).
+KumaBox retains a hard link to the memory base for the lifetime of the VMM.
+A missing base or unsupported Delta format fails the request. Omit the flag
+for a full capture. This option is incompatible with `--filesystem-only`.
+
+```bash
+sudo ./bin/kumabox clone golden --name worker --restore-mode mmap --cpuset-cpus auto
+sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
+```
+
+KumaBox merges pages changed since restore into a private copy of the base.
+The published snapshot is self-contained. Without reflink support, a sparse
+copy can increase latency and disk usage. Save resumes the guest before the
+merge. Hibernate waits for a durable snapshot before stopping.
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

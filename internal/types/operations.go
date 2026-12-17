@@ -26,6 +26,8 @@ type SaveSnapshotRequest struct {
 	// FilesystemOnly captures only writable COW and data disks without dumping
 	// VMM memory. Allowed for both stopped and running sandboxes.
 	FilesystemOnly bool
+	// Incremental requests a native memory delta over the live mmap base.
+	Incremental bool
 }
 
 // RestoreOptions selects the capture source and native memory loading policy.

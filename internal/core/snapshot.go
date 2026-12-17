@@ -89,6 +89,9 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if s == nil || s.applicationState == nil || s.lifecycle == nil || s.images == nil || s.sandboxes == nil || s.snapshots == nil || s.runtimes == nil || s.reporter == nil || s.newID == nil || s.now == nil {
 		return types.Snapshot{}, errors.New("snapshot service is not configured")
 	}
+	if request.Incremental && request.FilesystemOnly {
+		return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("incremental and filesystem-only snapshots are mutually exclusive"))
+	}
 	if request.SandboxReference == "" {
 		return types.Snapshot{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("SANDBOX must not be empty"))
 	}
@@ -270,7 +273,7 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	plan := vmm.SnapshotPlan{
 		Process: observation.Process, Destination: stage,
 		WritableFiles:  []vmm.SnapshotFile{{Source: cowSource, Destination: cowDestination}},
-		FilesystemOnly: request.FilesystemOnly,
+		FilesystemOnly: request.FilesystemOnly, Incremental: request.Incremental,
 	}
 	for _, spec := range record.Config.DataDisks {
 		source, err := s.sandboxPaths.DataDisk(record.ID, spec.Name)

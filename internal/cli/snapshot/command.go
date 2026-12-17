@@ -27,7 +27,7 @@ func NewCommand(configuration configProvider) *cobra.Command {
 
 func newSaveCommand(configuration configProvider) *cobra.Command {
 	var name, description string
-	var asJSON, filesystemOnly bool
+	var asJSON, filesystemOnly, incremental bool
 	command := &cobra.Command{
 		Use:   "save SANDBOX",
 		Short: "save a live or filesystem-only snapshot of a sandbox",
@@ -53,7 +53,7 @@ func newSaveCommand(configuration configProvider) *cobra.Command {
 				}))
 			}()
 			record, err := service.Save(command.Context(), types.SaveSnapshotRequest{
-				SandboxReference: args[0], Name: name, Description: description, FilesystemOnly: filesystemOnly,
+				SandboxReference: args[0], Name: name, Description: description, FilesystemOnly: filesystemOnly, Incremental: incremental,
 			})
 			if err != nil {
 				return err
@@ -64,7 +64,9 @@ func newSaveCommand(configuration configProvider) *cobra.Command {
 	}
 	command.Flags().StringVar(&name, "name", "", "optional unique snapshot name")
 	command.Flags().StringVar(&description, "description", "", "optional snapshot description")
+	command.Flags().BoolVar(&incremental, "incremental", false, "capture changed memory pages from an mmap restore (requires Cloud Hypervisor Delta support)")
 	command.Flags().BoolVar(&filesystemOnly, "filesystem-only", false, "capture only writable disks without dumping VMM memory (allows stopped sandboxes)")
+	command.MarkFlagsMutuallyExclusive("incremental", "filesystem-only")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the saved snapshot as indented JSON")
 	return command
 }
@@ -72,7 +74,7 @@ func newSaveCommand(configuration configProvider) *cobra.Command {
 // NewHibernateCommand builds the top-level atomic snapshot-and-stop command.
 func NewHibernateCommand(configuration func() config.Config) *cobra.Command {
 	var name, description string
-	var asJSON, filesystemOnly bool
+	var asJSON, filesystemOnly, incremental bool
 	command := &cobra.Command{
 		Use:   "hibernate SANDBOX",
 		Short: "save a snapshot and stop the sandbox at the same point",
@@ -98,7 +100,7 @@ func NewHibernateCommand(configuration func() config.Config) *cobra.Command {
 				}))
 			}()
 			record, err := service.Hibernate(command.Context(), types.SaveSnapshotRequest{
-				SandboxReference: args[0], Name: name, Description: description, FilesystemOnly: filesystemOnly,
+				SandboxReference: args[0], Name: name, Description: description, FilesystemOnly: filesystemOnly, Incremental: incremental,
 			})
 			if err != nil {
 				return err
@@ -109,7 +111,9 @@ func NewHibernateCommand(configuration func() config.Config) *cobra.Command {
 	}
 	command.Flags().StringVar(&name, "name", "", "optional unique snapshot name")
 	command.Flags().StringVar(&description, "description", "", "optional snapshot description")
+	command.Flags().BoolVar(&incremental, "incremental", false, "capture changed memory pages from an mmap restore (requires Cloud Hypervisor Delta support)")
 	command.Flags().BoolVar(&filesystemOnly, "filesystem-only", false, "capture only writable disks without dumping VMM memory")
+	command.MarkFlagsMutuallyExclusive("incremental", "filesystem-only")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the saved snapshot as indented JSON")
 	return command
 }
