@@ -126,6 +126,12 @@ The example runs without networking. Use `kumabox --help` and
 [systemd unit](packaging/systemd/kumabox.service) is included for service deployment;
 `make guest` builds the native guest image using Docker.
 
+### Single-host tuning
+
+Set `sandbox.disk_pool_size` in the daemon configuration to preformat up to 64
+blank 10 GiB sparse ext4 disks for default-size cold creates. The default is 0.
+Each disk goes to one sandbox only. A miss uses normal foreground creation.
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

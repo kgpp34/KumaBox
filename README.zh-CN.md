@@ -114,6 +114,11 @@ sudo ./bin/kumabox clone golden --name demo-copy
 仓库提供用于服务部署的 [systemd unit](packaging/systemd/kumabox.service)；
 `make guest` 可通过 Docker 构建原生 guest 镜像。
 
+### 单机性能配置
+
+在 daemon 配置中设置 `sandbox.disk_pool_size`，可以为默认容量的冷创建预先格式化
+10 GiB 稀疏 ext4 空盘。默认值为 0，最多预备 64 块。每块盘只交付一次，未命中时按原流程创建。
+
 ## API 与 SDK
 
 [Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。

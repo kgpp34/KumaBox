@@ -9,7 +9,6 @@ import (
 	"github.com/kumabox/kumabox/internal/admission"
 	"github.com/kumabox/kumabox/internal/disk"
 	"github.com/kumabox/kumabox/internal/errdefs"
-	filelock "github.com/kumabox/kumabox/internal/lock/flock"
 	"github.com/kumabox/kumabox/internal/network"
 	"github.com/kumabox/kumabox/internal/types"
 )
@@ -119,23 +118,21 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	if err := s.dependencies.reporter.Status("resolving and checking image"); err != nil {
 		return types.Sandbox{}, err
 	}
-	id, err := s.dependencies.newID()
-	if err != nil {
-		return types.Sandbox{}, err
+	var pool *resourcePool
+	if origin == nil && request.Config.Storage == types.DefaultSandboxStorage {
+		pool = s.dependencies.diskPool
 	}
-	lockPath, err := s.dependencies.paths.Lock(id)
-	if err != nil {
-		return types.Sandbox{}, err
+	item, pooled := pool.take()
+	if !pooled {
+		var err error
+		item, err = s.lockFreshID(ctx)
+		if err != nil {
+			return types.Sandbox{}, errdefs.WithContext(err, errdefs.ContextInfo{
+				Operation: "create sandbox", Entity: request.Config.Name, Phase: "lock", Action: "retry the create",
+			})
+		}
 	}
-	lock := filelock.New(lockPath)
-	if err := lock.Lock(ctx); err != nil {
-		return types.Sandbox{}, errdefs.WithContext(err, errdefs.ContextInfo{
-			Operation: "create sandbox",
-			Entity:    request.Config.Name,
-			Phase:     "lock",
-			Action:    "retry the create",
-		})
-	}
+	id, lock := item.id, item.lock
 	defer func() {
 		unlockErr := lock.Unlock(context.WithoutCancel(ctx))
 		if unlockErr != nil {
@@ -153,7 +150,15 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	createdAt := s.dependencies.now().UTC()
 	record := types.Sandbox{}
 	reserved := false
-	_, err = s.dependencies.images.WithAvailable(ctx, request.ImageReference, func(image types.Image) error {
+	if pooled {
+		defer func() {
+			// Once reserved the normal compensation path owns the writable disk.
+			if !reserved {
+				returnErr = errors.Join(returnErr, pool.remove(context.WithoutCancel(ctx), id))
+			}
+		}()
+	}
+	_, err := s.dependencies.images.WithAvailable(ctx, request.ImageReference, func(image types.Image) error {
 		record = types.Sandbox{
 			ID: id, Config: request.Config, ImageDigest: image.ManifestDigest,
 			VMM:   request.VMM,
@@ -211,6 +216,8 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		switch {
 		case origin != nil:
 			status = "cloning snapshot writable disk"
+		case pooled:
+			status = "checking preformatted sandbox disk"
 		}
 		if err := s.dependencies.reporter.Status(status); err != nil {
 			return types.Sandbox{}, s.compensate(ctx, record, "report", err)
@@ -218,6 +225,8 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		switch {
 		case origin != nil:
 			diskErr = origin.cloneDisks(ctx, id, request.Config, cloner, dataStore)
+		case pooled:
+			diskErr = s.dependencies.disks.Check(ctx, id, request.Config.Storage)
 		default:
 			diskErr = s.dependencies.disks.Prepare(ctx, id, request.Config.Storage)
 		}

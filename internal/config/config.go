@@ -92,6 +92,8 @@ type Snapshots struct {
 
 // Sandbox contains host disk and compensation policy.
 type Sandbox struct {
+	// DiskPoolSize preformats one-use default-size ext4 roots for cold creates.
+	DiskPoolSize int `mapstructure:"disk_pool_size"`
 	// Ext4Binary is the mkfs.ext4 executable name or absolute path.
 	Ext4Binary string `mapstructure:"ext4_binary"`
 	// CleanupTimeout bounds failure compensation after caller cancellation.
@@ -317,6 +319,9 @@ func (c *Config) Validate() error {
 	if c.Snapshots.AccessFlushInterval < 0 || c.Snapshots.AccessBufferSize <= 0 {
 		return errors.New("snapshot access interval must be nonnegative and buffer size positive")
 	}
+	if c.Sandbox.DiskPoolSize < 0 || c.Sandbox.DiskPoolSize > 64 {
+		return errors.New("sandbox.disk_pool_size must be 0..64")
+	}
 	if strings.TrimSpace(c.Sandbox.Ext4Binary) == "" || c.Sandbox.CleanupTimeout <= 0 || c.Sandbox.StopTimeout <= 0 {
 		return errors.New("sandbox requires an ext4 binary and positive cleanup and stop timeouts")
 	}
@@ -431,6 +436,7 @@ func NewLoader() *Loader {
 		"metadata.busy_timeout": defaults.Metadata.BusyTimeout, "metadata.retry_limit": defaults.Metadata.RetryLimit,
 		"snapshots.access_flush_interval": defaults.Snapshots.AccessFlushInterval,
 		"snapshots.access_buffer_size":    defaults.Snapshots.AccessBufferSize,
+		"sandbox.disk_pool_size":          defaults.Sandbox.DiskPoolSize,
 		"sandbox.ext4_binary":             defaults.Sandbox.Ext4Binary, "sandbox.cleanup_timeout": defaults.Sandbox.CleanupTimeout,
 		"sandbox.stop_timeout":    defaults.Sandbox.StopTimeout,
 		"sandbox.machine_id_sync": defaults.Sandbox.MachineIDSync,
