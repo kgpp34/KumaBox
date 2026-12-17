@@ -204,14 +204,6 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 	}()
 	apiSocket, _ := d.paths.APISocket(plan.SandboxID)
 	vsock, _ := d.paths.Vsock(plan.SandboxID)
-	args := buildArgsWithOptions(plan, apiSocket, vsock, argsOptions{
-		noWatchdog:    d.noWatchdog,
-		diskQueueSize: d.diskQueueSize,
-	})
-	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
-		return vmm.Process{}, err
-	}
-
 	scope, err := d.scopes.Prepare(ctx, plan.SandboxID, cgroup.Limits{
 		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, IOPolicy: plan.IOPolicy, Memory: plan.Memory,
 	})
@@ -219,6 +211,18 @@ func (d *Driver) Launch(ctx context.Context, plan vmm.LaunchPlan) (result vmm.Pr
 		return vmm.Process{}, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, scope.Close()) }()
+
+	cpus, err := queueCPUs(scope, plan.CPUPolicy)
+	if err != nil {
+		return vmm.Process{}, err
+	}
+	args := buildArgsWithOptions(plan, apiSocket, vsock, argsOptions{
+		queueCPUs: cpus, noWatchdog: d.noWatchdog,
+		diskQueueSize: d.diskQueueSize,
+	})
+	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
+		return vmm.Process{}, err
+	}
 
 	logPath, _ := d.paths.LogFile(plan.SandboxID)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // managed path

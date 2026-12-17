@@ -63,7 +63,7 @@ func (d *Driver) Clone(ctx context.Context, plan vmm.ClonePlan) (vmm.Process, er
 		return vmm.Process{}, fmt.Errorf("prepare clone isolation ownership: %w", err)
 	}
 	plan.SnapshotDir = privateDir
-	return d.restore(ctx, plan.RestorePlan, func(ctx context.Context, client *http.Client) error {
+	return d.restore(ctx, plan.RestorePlan, func(ctx context.Context, client *http.Client, hostCPUs []int) error {
 		if devices.nets != nil {
 			if err := d.swapCloneNets(ctx, apiSocket, client, plan.SandboxID, devices.nets, plan.Network.Interfaces); err != nil {
 				return err
@@ -74,7 +74,7 @@ func (d *Driver) Clone(ctx context.Context, plan vmm.ClonePlan) (vmm.Process, er
 				return fmt.Errorf("reset clone balloon: %w", err)
 			}
 		}
-		return d.addCloneDataDisks(ctx, apiSocket, client, plan.NewDataDisks, plan.CPUs)
+		return d.addCloneDataDisks(ctx, apiSocket, client, plan.NewDataDisks, plan.CPUs, hostCPUs)
 	})
 }
 
@@ -91,9 +91,9 @@ func cloneNICID(id types.SandboxID, index int) string {
 	return "kumabox-net-" + compact + "-" + fmt.Sprint(index)
 }
 
-func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *http.Client, disks []vmm.Disk, cpus uint32) error {
+func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *http.Client, disks []vmm.Disk, cpus uint32, hostCPUs []int) error {
 	for _, disk := range disks {
-		payload, err := cloneDataDiskPayload(disk, cpus, d.effectiveDiskQueueSize())
+		payload, err := cloneDataDiskPayload(disk, cpus, d.effectiveDiskQueueSize(), hostCPUs)
 		if err != nil {
 			return err
 		}
@@ -104,16 +104,20 @@ func (d *Driver) addCloneDataDisks(ctx context.Context, socket string, client *h
 	return nil
 }
 
-func cloneDataDiskPayload(disk vmm.Disk, cpus uint32, queueSize int) ([]byte, error) {
+func cloneDataDiskPayload(disk vmm.Disk, cpus uint32, queueSize int, hostCPUs []int) ([]byte, error) {
 	if queueSize <= 0 {
 		queueSize = defaultDiskQueueSize
 	}
 	direct := disk.DirectIO == nil || *disk.DirectIO
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"id": "kumabox-data-" + disk.Serial, "path": disk.Path, "serial": disk.Serial,
 		"image_type": "Raw", "readonly": false, "direct": direct,
 		"sparse": true, "num_queues": cpus, "queue_size": queueSize,
-	})
+	}
+	if pins := queuePins(int(cpus), hostCPUs); pins != nil {
+		payload["queue_affinity"] = pins
+	}
+	return json.Marshal(payload)
 }
 
 // copyNativeState shares immutable memory files by hard link when possible.
@@ -199,6 +203,8 @@ func patchCloneConfigFile(source, destination string, plan vmm.ClonePlan, vsockS
 	}
 	cowCount := 0
 	for position, disk := range disks {
+		// Host CPU IDs from the source cannot be carried into another scope.
+		delete(disk, "queue_affinity")
 		var serial string
 		if err := json.Unmarshal(disk["serial"], &serial); err != nil {
 			return nil, fmt.Errorf("decode snapshot disk serial: %w", err)

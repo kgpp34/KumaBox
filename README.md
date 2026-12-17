@@ -141,6 +141,10 @@ within the effective host CPU set. The daemon prefers one shared last-level cach
 then one NUMA node, then multiple nodes. CPUs can be shared. This policy does
 not bind guest memory.
 
+With an explicit CPU list or `auto`, KumaBox distributes writable virtio-blk
+queues across the effective CPUs for multi-queue disks. Restore and clone
+recompute queue affinity on the destination host.
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

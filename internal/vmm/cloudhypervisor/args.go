@@ -12,6 +12,7 @@ import (
 const defaultDiskQueueSize = 512
 
 type argsOptions struct {
+	queueCPUs     []int
 	noWatchdog    bool
 	diskQueueSize int
 }
@@ -66,6 +67,9 @@ func buildArgsWithOptions(plan vmm.LaunchPlan, apiSocket, vsock string, opts arg
 				parts = append(parts, "direct=on")
 			}
 			parts = append(parts, "sparse=on")
+			if pins := queueArgument(int(numQueues), opts.queueCPUs); pins != "" {
+				parts = append(parts, pins)
+			}
 		}
 		args = append(args, strings.Join(parts, ","))
 	}

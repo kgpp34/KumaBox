@@ -153,20 +153,21 @@ func TestPatchCloneConfigRebindsManagedDataDisk(t *testing.T) {
 
 func TestCloneDataDiskPayloadHonorsDirectIO(t *testing.T) {
 	off := false
-	payload, err := cloneDataDiskPayload(vmm.Disk{Path: "/clone/data-new.raw", Serial: "new", DirectIO: &off}, 2, 128)
+	payload, err := cloneDataDiskPayload(vmm.Disk{Path: "/clone/data-new.raw", Serial: "new", DirectIO: &off}, 2, 128, []int{3, 5})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var decoded struct {
-		ID        string `json:"id"`
-		Path      string `json:"path"`
-		Direct    bool   `json:"direct"`
-		QueueSize int    `json:"queue_size"`
+		ID        string     `json:"id"`
+		Path      string     `json:"path"`
+		Direct    bool       `json:"direct"`
+		QueueSize int        `json:"queue_size"`
+		Pins      []queuePin `json:"queue_affinity"`
 	}
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.ID != "kumabox-data-new" || decoded.Path != "/clone/data-new.raw" || decoded.Direct || decoded.QueueSize != 128 {
+	if decoded.ID != "kumabox-data-new" || decoded.Path != "/clone/data-new.raw" || decoded.Direct || decoded.QueueSize != 128 || len(decoded.Pins) != 2 || len(decoded.Pins[1].CPUs) != 1 || decoded.Pins[1].CPUs[0] != 5 {
 		t.Fatalf("clone data disk payload = %s", payload)
 	}
 }

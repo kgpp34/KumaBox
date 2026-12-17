@@ -126,6 +126,9 @@ sudo ./bin/kumabox clone golden --name demo-copy
 范围内按已分配负载选核，优先使用同一个末级缓存域。单个缓存域放不下时优先留在同一
 NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 
+使用显式 CPU 列表或 `auto` 时，KumaBox 将多队列可写盘的 virtio-blk 队列轮流绑定
+到实际可用的 CPU。恢复和克隆时会按目标宿主机重新绑定。
+
 ## API 与 SDK
 
 [Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。

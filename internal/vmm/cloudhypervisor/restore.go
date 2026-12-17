@@ -75,7 +75,7 @@ func (d *Driver) Restore(ctx context.Context, plan vmm.RestorePlan) (result vmm.
 
 // restore owns the shared process lifecycle. Clone supplies a paused-state
 // device swap; ordinary restore resumes the snapshot without changing devices.
-func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume func(context.Context, *http.Client) error) (result vmm.Process, returnErr error) {
+func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume func(context.Context, *http.Client, []int) error) (result vmm.Process, returnErr error) {
 	if err := plan.Validate(); err != nil {
 		return vmm.Process{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
@@ -124,6 +124,13 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 		return vmm.Process{}, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, scope.Close()) }()
+	cpus, err := queueCPUs(scope, plan.CPUPolicy)
+	if err != nil {
+		return vmm.Process{}, err
+	}
+	if err := d.placeRestoreQueues(&plan, raw, cpus); err != nil {
+		return vmm.Process{}, fmt.Errorf("restore queue placement: %w", err)
+	}
 	logPath, _ := d.paths.LogFile(plan.SandboxID)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // managed path
 	if err != nil {
@@ -160,7 +167,11 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	}
 	defer closeClient()
 	client.Timeout = 0
-	if err := d.loadAndResumeWithClient(ctx, plan, apiSocket, client, memoryMode, beforeResume); err != nil {
+	var setup func(context.Context, *http.Client) error
+	if beforeResume != nil {
+		setup = func(ctx context.Context, client *http.Client) error { return beforeResume(ctx, client, cpus) }
+	}
+	if err := d.loadAndResumeWithClient(ctx, plan, apiSocket, client, memoryMode, setup); err != nil {
 		return result, withProcessExit(err, exited)
 	}
 	if err := d.waitReadyWithClient(ctx, result, client, exited); err != nil {
