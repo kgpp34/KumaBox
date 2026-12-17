@@ -71,7 +71,7 @@ func TestPlacementReservesConcurrentLaunches(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := p.assign(parent, dir, limits, func(_, _, s string) error { results <- s; return nil }); err != nil {
+			if err := p.assign(manager.parent, dir, limits, func(_, _, s string) error { results <- s; return nil }); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -88,7 +88,7 @@ func TestPlacementReservesConcurrentLaunches(t *testing.T) {
 	}
 	p.release("a")
 	p.release("b")
-	if err := p.assign(parent, "c", limits, func(_, _, s string) error {
+	if err := p.assign(manager.parent, "c", limits, func(_, _, s string) error {
 		if s != "0,1" {
 			t.Fatal(s)
 		}
