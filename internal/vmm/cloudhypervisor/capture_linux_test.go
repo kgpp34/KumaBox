@@ -4,6 +4,7 @@ package cloudhypervisor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -270,5 +271,93 @@ func TestCaptureRecoveryRetriesAfterControllerRestart(t *testing.T) {
 	}
 	if _, err := driver.paths.ReadCapture(plan.Process.SandboxID); !os.IsNotExist(err) {
 		t.Fatalf("settled intent remains: %v", err)
+	}
+}
+
+func TestIncrementalCaptureLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		hibernate, unsupported, noBase bool
+	}{
+		{name: "save"},
+		{name: "missing delta", unsupported: true},
+		{name: "missing base", noBase: true},
+		{name: "hibernate persist failure", hibernate: true},
+		{name: "hibernate missing delta", hibernate: true, unsupported: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var paused, requested atomic.Bool
+			driver, plan := captureTestDriver(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/vm.info":
+					state := "Running"
+					if paused.Load() {
+						state = "Paused"
+					}
+					_, _ = fmt.Fprintf(w, `{"state":%q}`, state)
+					return
+				case "/api/v1/vm.pause":
+					if tc.noBase {
+						t.Error("paused without a retained base")
+					}
+					paused.Store(true)
+				case "/api/v1/vm.snapshot":
+					var req map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["mode"] != "Delta" || !paused.Load() {
+						t.Errorf("bad Delta request %v, %v", req, err)
+					}
+					requested.Store(true)
+				case "/api/v1/vm.resume":
+					paused.Store(false)
+				default:
+					t.Errorf("unexpected %s", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			plan.Incremental = true
+			if !tc.noBase {
+				src := t.TempDir()
+				if err := os.WriteFile(filepath.Join(src, "memory-ranges"), []byte("abcdefgh"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.retainBase(plan.Process, src); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.unsupported {
+				writeDeltaFixture(t, plan.Destination, []memoryRange{{1, 2}}, "XY")
+			}
+			checkMerged := func() {
+				data, err := os.ReadFile(filepath.Join(plan.Destination, "memory-ranges"))
+				if err != nil || string(data) != "aXYdefgh" {
+					t.Fatalf("capture was not merged: %q %v", data, err)
+				}
+			}
+			var err error
+			if tc.hibernate {
+				failure := errors.New("persist failed")
+				err = driver.Hibernate(t.Context(), plan, func() error {
+					if tc.unsupported || !paused.Load() {
+						t.Fatal("persisted invalid or resumed capture")
+					}
+					checkMerged()
+					return failure
+				})
+				if !tc.unsupported && !errors.Is(err, failure) {
+					t.Fatalf("hibernate = %v", err)
+				}
+			} else {
+				err = driver.Snapshot(t.Context(), plan)
+				if err == nil {
+					checkMerged()
+				}
+			}
+			if (err != nil) != (tc.noBase || tc.unsupported || tc.hibernate) || paused.Load() || requested.Load() == tc.noBase {
+				t.Fatalf("err=%v paused=%v requested=%v", err, paused.Load(), requested.Load())
+			}
+			if _, err := driver.paths.ReadCapture(plan.Process.SandboxID); !os.IsNotExist(err) {
+				t.Fatalf("intent remains: %v", err)
+			}
+		})
 	}
 }

@@ -255,6 +255,9 @@ type Observation struct {
 // Validate rejects capture plans that could write outside their prepared
 // directory or alias a source and destination.
 func (p SnapshotPlan) Validate() error {
+	if p.Incremental && p.FilesystemOnly {
+		return errors.New("incremental capture requires memory")
+	}
 	if err := p.Process.Validate(); err != nil {
 		return err
 	}

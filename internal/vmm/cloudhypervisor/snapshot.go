@@ -38,8 +38,13 @@ func (d *Driver) Snapshot(ctx context.Context, plan vmm.SnapshotPlan) (returnErr
 	if err := d.pauseForCapture(ctx, plan); err != nil {
 		return err
 	}
+	// The dump and writable disks are stable once capturePaused returns.
+	// Resume before merging private pages, especially on non-reflink storage.
 	defer func() {
 		returnErr = errors.Join(returnErr, d.finishCapture(ctx, plan.Process))
+		if returnErr == nil && plan.Incremental {
+			returnErr = d.mergeCapture(ctx, plan)
+		}
 	}()
 	return d.capturePaused(ctx, plan)
 }
@@ -66,6 +71,11 @@ func (d *Driver) Hibernate(ctx context.Context, plan vmm.SnapshotPlan, persist f
 	if err := d.capturePaused(ctx, plan); err != nil {
 		return err
 	}
+	if plan.Incremental {
+		if err := d.mergeCapture(ctx, plan); err != nil {
+			return err
+		}
+	}
 	if err := persist(); err != nil {
 		return err
 	}
@@ -79,6 +89,11 @@ func (d *Driver) Hibernate(ctx context.Context, plan vmm.SnapshotPlan, persist f
 func (d *Driver) pauseForCapture(ctx context.Context, plan vmm.SnapshotPlan) error {
 	if err := plan.Validate(); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if plan.Incremental {
+		if _, err := d.incrementalBase(plan.Process); err != nil {
+			return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
+		}
 	}
 	if _, err := d.RecoverCapture(ctx, plan.Process.SandboxID, plan.Process.Generation); err != nil {
 		return err
@@ -159,7 +174,11 @@ func refuseExternalDevices(info vmInfo) error {
 
 func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error {
 	if !plan.FilesystemOnly {
-		payload, err := json.Marshal(map[string]string{"destination_url": "file://" + plan.Destination})
+		request := map[string]string{"destination_url": "file://" + plan.Destination}
+		if plan.Incremental {
+			request["mode"] = "Delta"
+		}
+		payload, err := json.Marshal(request)
 		if err != nil {
 			return err
 		}

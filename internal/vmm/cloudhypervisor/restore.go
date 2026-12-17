@@ -153,6 +153,13 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err != nil {
 		return result, fmt.Errorf("capture restore process identity: %w", err)
 	}
+	if memoryMode == memoryModeCopyOnWrite {
+		// Other monitor formats and cross-filesystem roots may not support
+		// delta capture. An ordinary restore must still work in that case.
+		if err := d.retainBase(result, plan.SnapshotDir); err != nil {
+			slog.DebugContext(ctx, "incremental snapshot unavailable", "sandbox", plan.SandboxID, "error", err)
+		}
+	}
 	if err := d.paths.WriteProcess(result); err != nil {
 		return result, fmt.Errorf("persist restore process identity: %w", err)
 	}

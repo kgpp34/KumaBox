@@ -97,6 +97,8 @@ type SnapshotPlan struct {
 	// FilesystemOnly skips native VMM memory/device capture and clones only
 	// WritableFiles during the pause window.
 	FilesystemOnly bool
+	// Incremental requests a native memory delta over the live mmap base.
+	Incremental bool
 }
 
 // Snapshotter is the optional live-capture capability implemented by VMMs that
