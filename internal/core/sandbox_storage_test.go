@@ -68,7 +68,7 @@ func (c *removalCatalog) Resolve(ctx context.Context, reference string) (types.S
 }
 
 func (d *fakeCloneDisk) Clone(_ context.Context, _ types.SandboxID, _ int64, source string) error {
-	*d.steps = append(*d.steps, "disk-clone")
+	// The network fake owns the shared step log during parallel disk preparation.
 	d.source = source
 	return nil
 }

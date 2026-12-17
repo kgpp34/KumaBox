@@ -33,6 +33,19 @@ type cloneDiskOrigin struct {
 	inheritedDataCount int
 }
 
+func (o cloneDiskOrigin) cloneDisks(ctx context.Context, id types.SandboxID, config types.SandboxConfig, cloner disk.Cloner, data disk.DataStore) error {
+	if err := cloner.Clone(ctx, id, config.Storage, o.cowPath); err != nil {
+		return err
+	}
+	if len(config.DataDisks) == 0 {
+		return nil
+	}
+	if err := data.CloneData(ctx, id, config.DataDisks[:o.inheritedDataCount], o.dataDirectory); err != nil {
+		return fmt.Errorf("clone data disks: %w", err)
+	}
+	return data.PrepareData(ctx, id, config.DataDisks[o.inheritedDataCount:])
+}
+
 func (s *SandboxService) createFromSnapshot(ctx context.Context, request CreateSandboxRequest, origin cloneDiskOrigin) (types.Sandbox, error) {
 	if origin.cowPath == "" || origin.dataDirectory == "" || origin.inheritedDataCount < 0 || origin.inheritedDataCount > len(request.Config.DataDisks) {
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("invalid snapshot disk origin"))
@@ -164,80 +177,57 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 			Action:    "check the image and sandbox name",
 		})
 	}
-	setup := types.NetworkSetup{}
-	if _, hotpluggable := networkProvider.(network.Resizer); request.Config.NICs == 0 && hotpluggable {
-		namespace, prepareErr := networkProvider.Prepare(ctx, id)
-		if prepareErr != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "network prepare", prepareErr)
-		}
-		if namespace != "" || networkProvider.Type() == types.NetworkBackendBridge || networkProvider.Type() == types.NetworkBackendEBPF {
-			setup = types.NetworkSetup{Backend: networkProvider.Type(), Namespace: namespace, Interfaces: []types.NetworkInterface{}}
-			record.Network = setup
-		}
-	}
-	if request.Config.NICs > 0 {
-		if err := s.dependencies.reporter.Status("preparing sandbox network"); err != nil {
+	// The UUID, image reference and cleanup intent are durable. Prepare the
+	// independent COW while NICs are provisioned. Join before any rollback,
+	// even on cancellation, so a late disk write cannot resurrect a sandbox.
+	_, hotplug := networkProvider.(network.Resizer)
+	parallel := origin != nil && (request.Config.NICs > 0 || hotplug)
+	var copyDone chan error
+	var cancelCopy context.CancelFunc
+	if parallel {
+		if err := s.dependencies.reporter.Status("cloning snapshot disks and preparing network"); err != nil {
 			return types.Sandbox{}, s.compensate(ctx, record, "report", err)
 		}
-		namespace, err := networkProvider.Prepare(ctx, id)
-		if err != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "network prepare", err)
-		}
-		if err := s.dependencies.reporter.Status("allocating sandbox network interfaces"); err != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "report", err)
-		}
-		specs := network.AddRange(0, request.Config.NICs)
-		queues := network.QueueCount(request.Config.CPUs)
-		for index := range specs {
-			specs[index].Queues = queues
-			specs[index].DHCP = backend == types.NetworkBackendBridge && !request.Config.BridgeStatic
-			specs[index].Policy = request.Config.NetworkPolicy
-		}
-		interfaces, err := networkProvider.Add(ctx, id, request.Config.NetworkName, specs...)
-		if err != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "network add", err)
-		}
-		setup = types.NetworkSetup{Backend: networkProvider.Type(), Namespace: namespace, Interfaces: interfaces}
-		if err := setup.Validate(); err != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "network result", err)
-		}
-		if len(interfaces) != request.Config.NICs {
-			return types.Sandbox{}, s.compensate(ctx, record, "network result", fmt.Errorf("network provider returned %d interfaces, expected %d", len(interfaces), request.Config.NICs))
-		}
-		record.Network = setup
-		record.Config.NetworkName = interfaces[0].Network
-		// Links stay up after CNI ADD. Start unquiesces retained plumbing before
-		// launch, while Stop quiesces it after the VMM is gone. Quiescing here
-		// only to unquiesce again in Start added a full network round trip to
-		// every create/run and clone.
+		var copyCtx context.Context
+		copyCtx, cancelCopy = context.WithCancel(ctx)
+		defer cancelCopy()
+		copyDone = make(chan error, 1)
+		go func() { copyDone <- origin.cloneDisks(copyCtx, id, request.Config, cloner, dataStore) }()
 	}
-	diskStatus := "creating sparse ext4 disk"
-	if origin != nil {
-		diskStatus = "cloning snapshot writable disk"
-	}
-	if err := s.dependencies.reporter.Status(diskStatus); err != nil {
-		return types.Sandbox{}, s.compensate(ctx, record, "report", err)
-	}
+	phase, networkErr := s.prepareNetwork(ctx, request, networkProvider, &record)
 	var diskErr error
-	if origin != nil {
-		diskErr = cloner.Clone(ctx, id, request.Config.Storage, origin.cowPath)
-	} else {
-		diskErr = s.dependencies.disks.Prepare(ctx, id, request.Config.Storage)
+	if parallel {
+		if networkErr != nil {
+			cancelCopy()
+		}
+		diskErr = <-copyDone
+	}
+	if networkErr != nil {
+		return types.Sandbox{}, s.compensate(ctx, record, phase, errors.Join(networkErr, diskErr))
+	}
+	setup := record.Network
+	if !parallel {
+		status := "creating sparse ext4 disk"
+		switch {
+		case origin != nil:
+			status = "cloning snapshot writable disk"
+		}
+		if err := s.dependencies.reporter.Status(status); err != nil {
+			return types.Sandbox{}, s.compensate(ctx, record, "report", err)
+		}
+		switch {
+		case origin != nil:
+			diskErr = origin.cloneDisks(ctx, id, request.Config, cloner, dataStore)
+		default:
+			diskErr = s.dependencies.disks.Prepare(ctx, id, request.Config.Storage)
+		}
 	}
 	if diskErr != nil {
 		return types.Sandbox{}, s.compensate(ctx, record, "disk", diskErr)
 	}
-	if len(request.Config.DataDisks) > 0 {
-		if origin != nil {
-			diskErr = dataStore.CloneData(ctx, id, request.Config.DataDisks[:origin.inheritedDataCount], origin.dataDirectory)
-			if diskErr == nil {
-				diskErr = dataStore.PrepareData(ctx, id, request.Config.DataDisks[origin.inheritedDataCount:])
-			}
-		} else {
-			diskErr = dataStore.PrepareData(ctx, id, request.Config.DataDisks)
-		}
-		if diskErr != nil {
-			return types.Sandbox{}, s.compensate(ctx, record, "data disks", diskErr)
+	if origin == nil && len(request.Config.DataDisks) > 0 {
+		if err := dataStore.PrepareData(ctx, id, request.Config.DataDisks); err != nil {
+			return types.Sandbox{}, s.compensate(ctx, record, "data disks", err)
 		}
 	}
 	if err := s.dependencies.reporter.Status("committing created state"); err != nil {
@@ -476,4 +466,56 @@ func (s *SandboxService) compensate(ctx context.Context, record types.Sandbox, p
 		Phase:     phase,
 		Action:    "inspect or remove the retained error sandbox",
 	})
+}
+
+func (s *SandboxService) prepareNetwork(ctx context.Context, request CreateSandboxRequest, networkProvider network.Provider, record *types.Sandbox) (string, error) {
+	id, backend := record.ID, request.Config.NetworkBackend
+	setup := types.NetworkSetup{}
+	if _, hotpluggable := networkProvider.(network.Resizer); request.Config.NICs == 0 && hotpluggable {
+		namespace, prepareErr := networkProvider.Prepare(ctx, id)
+		if prepareErr != nil {
+			return "network prepare", prepareErr
+		}
+		if namespace != "" || networkProvider.Type() == types.NetworkBackendBridge || networkProvider.Type() == types.NetworkBackendEBPF {
+			setup = types.NetworkSetup{Backend: networkProvider.Type(), Namespace: namespace, Interfaces: []types.NetworkInterface{}}
+			record.Network = setup
+		}
+	}
+	if request.Config.NICs > 0 {
+		if err := s.dependencies.reporter.Status("preparing sandbox network"); err != nil {
+			return "report", err
+		}
+		namespace, err := networkProvider.Prepare(ctx, id)
+		if err != nil {
+			return "network prepare", err
+		}
+		if err := s.dependencies.reporter.Status("allocating sandbox network interfaces"); err != nil {
+			return "report", err
+		}
+		specs := network.AddRange(0, request.Config.NICs)
+		queues := network.QueueCount(request.Config.CPUs)
+		for index := range specs {
+			specs[index].Queues = queues
+			specs[index].DHCP = backend == types.NetworkBackendBridge && !request.Config.BridgeStatic
+			specs[index].Policy = request.Config.NetworkPolicy
+		}
+		interfaces, err := networkProvider.Add(ctx, id, request.Config.NetworkName, specs...)
+		if err != nil {
+			return "network add", err
+		}
+		setup = types.NetworkSetup{Backend: networkProvider.Type(), Namespace: namespace, Interfaces: interfaces}
+		if err := setup.Validate(); err != nil {
+			return "network result", err
+		}
+		if len(interfaces) != request.Config.NICs {
+			return "network result", fmt.Errorf("network provider returned %d interfaces, expected %d", len(interfaces), request.Config.NICs)
+		}
+		record.Network = setup
+		record.Config.NetworkName = interfaces[0].Network
+		// Links stay up after CNI ADD. Start unquiesces retained plumbing before
+		// launch, while Stop quiesces it after the VMM is gone. Quiescing here
+		// only to unquiesce again in Start added a full network round trip to
+		// every create/run and clone.
+	}
+	return "", nil
 }
