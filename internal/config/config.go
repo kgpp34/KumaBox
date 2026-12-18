@@ -86,6 +86,10 @@ type Metadata struct {
 
 // Snapshots contains bounded write-behind policy for usage timestamps.
 type Snapshots struct {
+	// Golden selects one local snapshot name or ID for disk precloning.
+	Golden string `mapstructure:"golden"`
+	// GoldenPoolSize caps the number of ready disk sets. Zero disables the worker.
+	GoldenPoolSize int `mapstructure:"golden_pool_size"`
 	// MetadataCacheSize bounds decoded ready snapshots retained by the daemon.
 	MetadataCacheSize int `mapstructure:"metadata_cache_size"`
 	// AccessFlushInterval controls periodic commits; zero selects synchronous Touch.
@@ -324,6 +328,9 @@ func (c *Config) Validate() error {
 	if c.Metadata.BusyTimeout <= 0 || c.Metadata.RetryLimit <= 0 {
 		return errors.New("metadata timeouts must be positive")
 	}
+	if n := c.Snapshots.GoldenPoolSize; n < 0 || n > 64 || (n > 0 && strings.TrimSpace(c.Snapshots.Golden) == "") {
+		return errors.New("snapshots.golden_pool_size must be 0..64 and requires snapshots.golden when enabled")
+	}
 	if c.Snapshots.MetadataCacheSize < 0 || c.Snapshots.MetadataCacheSize > 256 {
 		return errors.New("snapshots.metadata_cache_size must be 0..256")
 	}
@@ -446,6 +453,7 @@ func NewLoader() *Loader {
 		"images.layer_size": defaults.Images.LayerSize, "images.unpacked_size": defaults.Images.UnpackedSize,
 		"images.boot_size": defaults.Images.BootSize, "images.archive_size": defaults.Images.ArchiveSize,
 		"metadata.busy_timeout": defaults.Metadata.BusyTimeout, "metadata.retry_limit": defaults.Metadata.RetryLimit,
+		"snapshots.golden": defaults.Snapshots.Golden, "snapshots.golden_pool_size": defaults.Snapshots.GoldenPoolSize,
 		"snapshots.metadata_cache_size":   defaults.Snapshots.MetadataCacheSize,
 		"snapshots.access_flush_interval": defaults.Snapshots.AccessFlushInterval,
 		"snapshots.access_buffer_size":    defaults.Snapshots.AccessBufferSize,

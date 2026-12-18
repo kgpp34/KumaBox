@@ -159,6 +159,20 @@ TAP refill metrics count newly prepared background devices across queue shapes.
 Set `snapshots.metadata_cache_size` to cache up to 256 decoded snapshots
 (default 0). Every lookup still checks current catalog bytes and name bindings.
 
+Use one local snapshot name or ID to preclone its writable root and inherited
+data disks in the background. The daemon starts filling on startup, save,
+import or first use. Each disk set is assigned once to a fresh ID. On a miss,
+clone proceeds normally and can use the cgroup pool. New data disks are created
+on demand. Deletion drains idle disks. The default size is 0, the maximum 64.
+Without reflinks each slot may require a separate copy of the disk data.
+
+```yaml
+snapshots:
+  golden: golden
+  golden_pool_size: 4
+  metadata_cache_size: 16
+```
+
 ### Incremental memory capture
 
 Use `--incremental` with `snapshot save` or `hibernate` after private mmap

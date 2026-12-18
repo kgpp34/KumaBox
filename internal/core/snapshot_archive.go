@@ -188,6 +188,7 @@ func (s *SnapshotService) Import(ctx context.Context, input io.Reader, name, des
 		result = types.Snapshot{}
 		return types.Snapshot{}, err
 	}
+	s.goldenPool().activate(result)
 	if err := s.reporter.Committed(result); err != nil {
 		return result, errdefs.WithContext(err, errdefs.ContextInfo{
 			Operation: "import snapshot",

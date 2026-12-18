@@ -163,7 +163,7 @@ func (p *resourcePool) report(name string) types.PoolStats {
 
 // Pools collects current host inventory without touching the guest or disk.
 func (s *SandboxService) Pools() []types.PoolStats {
-	rows := []types.PoolStats{s.dependencies.diskPool.report("disk"), s.dependencies.scopePool.report("cgroup")}
+	rows := []types.PoolStats{s.dependencies.diskPool.report("disk"), s.dependencies.scopePool.report("cgroup"), s.dependencies.golden.report()}
 	for _, provider := range s.dependencies.networks.Providers() {
 		if p, ok := provider.(interface{ PoolStats() types.PoolStats }); ok {
 			rows = append(rows, p.PoolStats())

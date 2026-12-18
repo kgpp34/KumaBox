@@ -258,3 +258,25 @@ func TestResourcePoolConfiguration(t *testing.T) {
 		t.Error("auto cannot replace the host CPU fence")
 	}
 }
+
+func TestGoldenPoolConfiguration(t *testing.T) {
+	c := Default()
+	c.Snapshots.GoldenPoolSize = 1
+	if c.Validate() == nil {
+		t.Fatal("unbound golden pool")
+	}
+	c.Snapshots.Golden = "source"
+	c.Snapshots.GoldenPoolSize = 65
+	if c.Validate() == nil {
+		t.Fatal("oversized golden pool")
+	}
+	t.Setenv("KUMABOX_SNAPSHOTS_GOLDEN", "source")
+	t.Setenv("KUMABOX_SNAPSHOTS_GOLDEN_POOL_SIZE", "2")
+	t.Setenv("KUMABOX_SNAPSHOTS_METADATA_CACHE_SIZE", "16")
+	t.Setenv("KUMABOX_TIMINGS", "true")
+	t.Setenv("KUMABOX_VMM_CLOUD_HYPERVISOR_SNAPSHOT_DELTA", "true")
+	got, err := NewLoader().Load("")
+	if err != nil || got.Snapshots.Golden != "source" || got.Snapshots.GoldenPoolSize != 2 || got.Snapshots.MetadataCacheSize != 16 || !got.Timings || !got.VMM.CloudHypervisor.SnapshotDelta {
+		t.Fatalf("performance policy did not load: %v %+v", err, got.Snapshots)
+	}
+}

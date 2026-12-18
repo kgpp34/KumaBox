@@ -102,6 +102,7 @@ func OpenApplication(ctx context.Context, configuration config.Config, reporter 
 		dnsServers: lifecycle.dependencies.dnsServers, now: time.Now,
 		flushSnapshotAccess: snapshotStore.FlushAccesses,
 	}
+	state.startGolden(ctx)
 	snapshots := &SnapshotService{applicationState: state, reporter: reporter, newID: types.NewSnapshotID}
 	return &Application{
 		Images:      &ImageStore{Paths: lifecycle.dependencies.imagePaths, Catalog: imagecatalog.New(lifecycle.dependencies.store, imagecatalog.WithImageUsage(imageUsage{})), options: configuration.Images, store: lifecycle.dependencies.store},

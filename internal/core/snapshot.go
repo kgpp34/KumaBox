@@ -345,6 +345,7 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 			result = types.Snapshot{}
 			return err
 		}
+		s.goldenPool().activate(result)
 		if hibernate {
 			if err := s.reporter.Status("committing stopping state"); err != nil {
 				return err
@@ -595,6 +596,9 @@ func (s *SnapshotService) Remove(ctx context.Context, reference string) (result 
 			Committed: true,
 		}))
 	}()
+	if err := s.goldenPool().stop(record.ID); err != nil {
+		return record, fmt.Errorf("drain golden pool: %w", err)
+	}
 	if err := snapshot.IgnoreAbsence(s.paths.Remove(record.ID)); err != nil {
 		return record, errdefs.WithContext(err, errdefs.ContextInfo{
 			Operation: "remove snapshot",

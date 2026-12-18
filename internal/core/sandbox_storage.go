@@ -28,20 +28,30 @@ func (s *SandboxService) Create(ctx context.Context, request CreateSandboxReques
 // cloneDiskOrigin identifies the immutable capture and inherited data-disk
 // prefix used only by the snapshot clone workflow.
 type cloneDiskOrigin struct {
+	golden             *resourcePool
+	prepared           bool
 	cowPath            string
 	dataDirectory      string
 	inheritedDataCount int
 }
 
-func (o cloneDiskOrigin) cloneDisks(ctx context.Context, id types.SandboxID, config types.SandboxConfig, cloner disk.Cloner, data disk.DataStore) error {
+func (o cloneDiskOrigin) cloneDisks(ctx context.Context, id types.SandboxID, config types.SandboxConfig, disks disk.Backend, cloner disk.Cloner, data disk.DataStore) error {
 	defer timing.Begin(ctx, "clone_disks")()
-	if err := cloner.Clone(ctx, id, config.Storage, o.cowPath); err != nil {
+	if o.prepared {
+		if err := disks.Check(ctx, id, config.Storage); err != nil {
+			return err
+		}
+	} else if err := cloner.Clone(ctx, id, config.Storage, o.cowPath); err != nil {
 		return err
 	}
 	if len(config.DataDisks) == 0 {
 		return nil
 	}
-	if err := data.CloneData(ctx, id, config.DataDisks[:o.inheritedDataCount], o.dataDirectory); err != nil {
+	if o.prepared {
+		if err := data.CheckData(ctx, id, config.DataDisks[:o.inheritedDataCount]); err != nil {
+			return err
+		}
+	} else if err := data.CloneData(ctx, id, config.DataDisks[:o.inheritedDataCount], o.dataDirectory); err != nil {
 		return fmt.Errorf("clone data disks: %w", err)
 	}
 	return data.PrepareData(ctx, id, config.DataDisks[o.inheritedDataCount:])
@@ -122,11 +132,21 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	}
 	var pool *resourcePool
 	if origin != nil {
-		pool = s.dependencies.scopePool
+		pool = origin.golden
 	} else if request.Config.Storage == types.DefaultSandboxStorage {
 		pool = s.dependencies.diskPool
 	}
 	item, pooled := pool.take()
+	if origin != nil {
+		origin.prepared = pooled
+		if pooled {
+			timing.Label(ctx, "disk_path", "golden")
+		} else {
+			timing.Label(ctx, "disk_path", "foreground")
+			pool = s.dependencies.scopePool
+			item, pooled = pool.take()
+		}
+	}
 	if !pooled {
 		var err error
 		item, err = s.lockFreshID(ctx)
@@ -157,7 +177,7 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 	if pooled {
 		defer func() {
 			// Once reserved the normal compensation path owns the writable disk.
-			if !reserved || (origin != nil && returnErr != nil && result.State != types.SandboxStateCreated) {
+			if !reserved || (origin != nil && !origin.prepared && returnErr != nil && result.State != types.SandboxStateCreated) {
 				returnErr = errors.Join(returnErr, pool.remove(context.WithoutCancel(ctx), id))
 			}
 		}()
@@ -201,7 +221,9 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		copyCtx, cancelCopy = context.WithCancel(ctx)
 		defer cancelCopy()
 		copyDone = make(chan error, 1)
-		go func() { copyDone <- origin.cloneDisks(copyCtx, id, request.Config, cloner, dataStore) }()
+		go func() {
+			copyDone <- origin.cloneDisks(copyCtx, id, request.Config, s.dependencies.disks, cloner, dataStore)
+		}()
 	}
 	finishNetwork := timing.Begin(ctx, "network")
 	phase, networkErr := s.prepareNetwork(ctx, request, networkProvider, &record)
@@ -230,7 +252,7 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		}
 		switch {
 		case origin != nil:
-			diskErr = origin.cloneDisks(ctx, id, request.Config, cloner, dataStore)
+			diskErr = origin.cloneDisks(ctx, id, request.Config, s.dependencies.disks, cloner, dataStore)
 		case pooled:
 			diskErr = s.dependencies.disks.Check(ctx, id, request.Config.Storage)
 		default:

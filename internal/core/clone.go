@@ -234,9 +234,13 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err := s.reporter.Status("creating clone identity and network"); err != nil {
 		return types.Sandbox{}, err
 	}
+	var golden *resourcePool
+	if options.SourceDirectory == "" {
+		golden = s.goldenPool().activate(capture)
+	}
 	created, err := s.lifecycle.createFromSnapshot(ctx, CreateSandboxRequest{
 		ImageReference: capture.ImageDigest.String(), Config: config, VMM: capture.VMM,
-	}, cloneDiskOrigin{cowPath: snapshotCOW, dataDirectory: snapshotDir, inheritedDataCount: len(capture.Config.DataDisks)})
+	}, cloneDiskOrigin{golden: golden, cowPath: snapshotCOW, dataDirectory: snapshotDir, inheritedDataCount: len(capture.Config.DataDisks)})
 	timings.create = time.Since(phaseStart)
 	if err != nil {
 		return created, err

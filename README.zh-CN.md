@@ -139,6 +139,17 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 用 `snapshots.metadata_cache_size` 缓存解析后的快照元数据（默认 0，最多 256 条）。
 每次查询仍从数据库检查当前记录和名称绑定。
 
+指定一个本地快照的名称或 ID，daemon 会在启动、保存、导入或首次使用时预克隆根盘和继承的数据盘。
+每份盘只交付给一个新沙箱。未命中时正常克隆，可使用 cgroup 池。额外数据盘在请求时创建。
+删除快照会清理空闲盘。池大小默认 0，最多 64。不支持 reflink 时，每份预克隆盘都可能占用一整份磁盘数据的空间。
+
+```yaml
+snapshots:
+  golden: golden
+  golden_pool_size: 4
+  metadata_cache_size: 16
+```
+
 ### 增量内存快照
 
 通过私有内存 mmap 恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时使用 `--incremental`。
