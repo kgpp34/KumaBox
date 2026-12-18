@@ -28,6 +28,8 @@ class FakeKumaBox:
                 self.probes[name] += 1
                 if self.probes[name] == 1:
                     raise lifecycle.CommandError("agent starting")
+                if "cksum" in args:
+                    return "sample-checksum", 1.0
             elif args[0] == "stop":
                 self.sandboxes[args[1]] = "stopped"
             elif args[0] == "rm":
@@ -41,6 +43,8 @@ class FakeKumaBox:
     def json(self, *args):
         with self.lock:
             self.commands.append(args)
+            if args[0] == "pools":
+                return [{"name": "golden", "hits": 3}], 1.0
             if args[0] == "run":
                 if self.fail_next_run:
                     self.fail_next_run = False
@@ -124,6 +128,38 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual(len(json.loads((Path(directory) / "setup_summary.json").read_text())), 2)
             self.assertEqual(sum(args[0] == "run" and "exec-source" in args[args.index("--name") + 1]
                                  for args in fake.commands if "--name" in args), 1)
+
+    def test_capture_uses_fresh_clones_and_keeps_external_golden(self):
+        args = lifecycle.parse_args([
+            "--image", "fixture", "--golden", "existing", "--lanes", "1",
+            "--warmups", "0", "--samples", "1", "--poll-interval", "0.001",
+            "--modes", "save,hibernate", "--dirty-mib", "4", "--incremental",
+            "--restore-mode", "mmap", "--cpuset-cpus", "auto", "--pool-stats",
+            "--verify-capture",
+        ])
+        fake = FakeKumaBox()
+        fake.snapshots["existing"] = "source"
+        with tempfile.TemporaryDirectory() as directory:
+            bench = lifecycle.Benchmark(args, fake, "test", Path(directory))
+            try:
+                for mode in args.modes:
+                    bench.inventory(1, mode, "before")
+                    bench.run_serial(mode, 1, args.golden)
+                    bench.inventory(1, mode, "after")
+            finally:
+                remaining = bench.cleanup()
+                bench.report()
+            self.assertFalse(any(remaining.values()))
+            self.assertEqual(fake.snapshots, {"existing": "source"})
+            self.assertEqual(len({s["name"] for s in bench.samples}), 2)
+            self.assertTrue(all(r["success"] and r["operation_ms"] == 1 for r in bench.samples))
+            self.assertEqual(sum("cksum" in a for a in fake.commands), 4)
+            self.assertEqual(sum("--incremental" in a for a in fake.commands), 2)
+            self.assertEqual(sum(a[0] == "pools" for a in fake.commands), 4)
+            clones = [a for a in fake.commands if a[0] == "clone"]
+            self.assertEqual(len(clones), 4)
+            self.assertTrue(all("--cpuset-cpus" in a for a in clones))
+            self.assertTrue(all(("mmap" in a) == (a[1] == "existing") for a in clones))
 
     def test_failure_is_recorded_and_only_owned_name_is_cleaned(self):
         args = lifecycle.parse_args(["--image", "fixture", "--lanes", "0", "--warmups", "0",

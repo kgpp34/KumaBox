@@ -24,6 +24,7 @@ from pathlib import Path
 
 
 MODES = ("cold", "restart", "clone", "restore", "exec")
+CAPTURES = ("save", "hibernate")
 
 
 def percentile(values, percent):
@@ -176,7 +177,20 @@ class Benchmark:
             "--storage", self.args.storage, "--nics", str(lane), "--json",
             "--network-backend", self.args.network_backend,
         )
-        return args
+        return (*args, *self.placement())
+
+    def placement(self):
+        return ("--cpuset-cpus", self.args.cpuset_cpus) if self.args.cpuset_cpus else ()
+
+    def clone_args(self, snapshot, name, lane, restore_mode):
+        return ("clone", snapshot, "--name", name, "--json", "--nics", str(lane),
+                "--restore-mode", restore_mode, *self.placement())
+
+    def inventory(self, lane, mode, phase):
+        if self.args.pool_stats:
+            rows, _ = self.cli.json("pools", "--json")
+            self.emit({"type": "pools", "mode": mode, "lane": lane, "phase": phase,
+                       "utc_ns": time.time_ns(), "pools": rows})
 
     def ready(self, name):
         """Probe the guest contract; CLI 'running' alone does not prove readiness."""
@@ -215,8 +229,55 @@ class Benchmark:
         self.cli.call("stop", source, "--force")
         return snapshot
 
+    def capture_sample(self, mode, lane, warmup, index, snapshot):
+        # Reusing a VM would accumulate private pages across iterations.
+        name = self.sandbox_name(mode, lane)
+        capture = self.snapshot_name("saved", lane)
+        record = {"type": "sample", "mode": mode, "lane": lane, "warmup": warmup,
+                  "concurrency": 1, "batch": index, "name": name, "capture": capture,
+                  "dirty_mib": self.args.dirty_mib, "incremental": self.args.incremental}
+        phase = "setup"
+        try:
+            self.cli.json(*self.clone_args(snapshot, name, lane, self.args.restore_mode))
+            self.ready(name)
+            scratch = f"/dev/shm/{name}"
+            if self.args.dirty_mib:
+                self.cli.call("exec", name, "--", "dd", "if=/dev/urandom",
+                              f"of={scratch}", "bs=1048576", f"count={self.args.dirty_mib}")
+                if self.args.verify_capture:
+                    checksum, _ = self.cli.call("exec", name, "--", "cksum", scratch)
+            command = ("snapshot", "save") if mode == "save" else ("hibernate",)
+            flags = ("--incremental",) if self.args.incremental else ()
+            phase = "operation"
+            record["started_utc_ns"] = time.time_ns()
+            saved, elapsed = self.cli.json(*command, name, "--name", capture, "--json", *flags)
+            record.update(operation_ms=elapsed, snapshot_bytes=saved.get("size"))
+            if saved.get("name") != capture:
+                raise CommandError("snapshot response does not match requested name")
+            phase = "verification"
+            if mode == "save":
+                self.ready(name)
+            if self.args.verify_capture:
+                verified = self.sandbox_name("verify", lane)
+                try:
+                    self.cli.json(*self.clone_args(capture, verified, lane, "copy"))
+                    self.ready(verified)
+                    if self.args.dirty_mib:
+                        restored, _ = self.cli.call("exec", verified, "--", "cksum", scratch)
+                        if not checksum.strip() or checksum.strip() != restored.strip():
+                            raise CommandError("restored tmpfs checksum mismatch")
+                finally:
+                    self.cleanup_sandbox(verified)
+            record["success"] = True
+        except CommandError as error:
+            record.update(success=False, failure_phase=phase, error=str(error))
+        self.emit(record)
+        return record
+
     def sample(self, mode, lane, warmup, concurrency, batch_index,
                snapshot=None, barrier=None, exec_source=None):
+        if mode in CAPTURES:
+            return self.capture_sample(mode, lane, warmup, batch_index, snapshot)
         name = None
         started = None
         started_utc = None
@@ -245,7 +306,7 @@ class Benchmark:
             elif mode == "restart":
                 response, operation_ms = self.cli.json("start", name, "--json")
             elif mode == "clone":
-                response, operation_ms = self.cli.json("clone", snapshot, "--name", name, "--json")
+                response, operation_ms = self.cli.json(*self.clone_args(snapshot, name, lane, self.args.restore_mode))
             elif mode == "restore":
                 response, operation_ms = self.cli.json("restore", name, capture, "--json")
             else:
@@ -283,6 +344,8 @@ class Benchmark:
             state, _ = self.cli.json("ps", "--all", "--json")
             match = next((item for item in state if item["name"] == name), None)
             if match is None:
+                with self.lock:
+                    self.owned_sandboxes.discard(name)
                 return
             if match["state"] in ("running", "starting", "stopping"):
                 # Cleanup is outside timing; do not spend a guest shutdown window.
@@ -314,6 +377,8 @@ class Benchmark:
         try:
             state, _ = self.cli.json("snapshot", "ls", "--json")
             if not any(item.get("name") == name for item in state):
+                with self.lock:
+                    self.owned_snapshots.discard(name)
                 return
             self.cli.call("snapshot", "rm", name)
             with self.lock:
@@ -352,6 +417,8 @@ class Benchmark:
                 self.diagnose(record)
             if record["name"] and record["name"] != exec_source:
                 self.cleanup_sandbox(record["name"])
+            if record.get("capture"):
+                self.cleanup_snapshot(record["capture"])
             if not record["success"]:
                 failures += 1
                 if failures >= 3:
@@ -400,11 +467,12 @@ class Benchmark:
                     "attempts": len(measured), "successes": len(good),
                     "setup_failures": len(records) - len(measured),
                     "failure_rate": (len(measured) - len(good)) / len(measured) if measured else None}
-            for field in ("operation_ms", "ready_ms", "agent_wait_ms"):
+            for field in ("operation_ms", "ready_ms", "agent_wait_ms", "snapshot_bytes"):
                 values = [record[field] for record in good if record.get(field) is not None]
                 if values:
                     item[field] = {"p50": statistics.median(values),
                                    "p95": percentile(values, 95) if len(values) >= 20 else None,
+                                   "p99": percentile(values, 99) if len(values) >= 100 else None,
                                    "min": min(values), "max": max(values)}
             resources = {}
             for field in ("memory_current", "memory_peak", "cpu_usage_usec"):
@@ -439,12 +507,13 @@ class Benchmark:
         ]
         (self.output_dir / "setup_summary.json").write_text(json.dumps(setup_summary, indent=2) + "\n")
         for item in summary:
-            ready = item.get("ready_ms", {}).get("p50")
+            metric = "operation_ms" if item["mode"] in CAPTURES else "ready_ms"
+            ready = item.get(metric, {}).get("p50")
             if ready is None:
                 print(f"{item['mode']}: no successful samples")
             else:
                 print(f"{item['mode']:7} nics={item['lane']} c={item['concurrency']} "
-                      f"ok={item['successes']}/{item['attempts']} ready_p50={ready:.1f}ms")
+                      f"ok={item['successes']}/{item['attempts']} {metric}_p50={ready:.1f}ms")
 
 
 def parse_args(argv=None):
@@ -455,6 +524,7 @@ def parse_args(argv=None):
             "  sudo python3 tests/benchmark/lifecycle.py --image smoke-ubuntu\n\n"
             "cold is a fresh image boot; restart boots a stopped disk; clone restores a\n"
             "prebuilt snapshot; restore resumes a hibernated VM; exec uses one live VM.\n"
+            "save/hibernate measure snapshot CLI time on a fresh clone per sample.\n"
             "The image must be imported before the run. Warmups, snapshot creation,\n"
             "hibernate, and cleanup are outside startup timing. Exit status is nonzero\n"
             "if any measured request fails or benchmark artifacts remain."
@@ -464,10 +534,18 @@ def parse_args(argv=None):
     parser.add_argument("--binary", default="/usr/local/bin/kumabox")
     parser.add_argument("--config", help="optional KumaBox config file")
     parser.add_argument("--output", type=Path, help="new output directory; default /var/tmp/kumabox-bench-RUNID")
-    parser.add_argument("--modes", default=",".join(MODES), help="comma-separated: " + ",".join(MODES))
+    parser.add_argument("--modes", default=",".join(MODES), help="comma-separated: " + ",".join(MODES + CAPTURES))
     parser.add_argument("--lanes", default="0,1", help="comma-separated NIC counts, normally 0,1")
-    parser.add_argument("--network-backend", choices=("cni", "ebpf"), default="cni",
+    parser.add_argument("--network-backend", choices=("cni", "ebpf"), default="ebpf",
                         help="provider for every lane, including zero-NIC resource preparation")
+    parser.add_argument("--golden", help="existing local full snapshot, never removed")
+    parser.add_argument("--cpuset-cpus", default="", help="explicit CPU list or auto")
+    parser.add_argument("--restore-mode", choices=("auto", "copy", "mmap", "ondemand"), default="auto")
+    parser.add_argument("--incremental", action="store_true", help="incremental save/hibernate samples")
+    parser.add_argument("--dirty-mib", type=int, default=0, help="MiB written to guest tmpfs before capture")
+    parser.add_argument("--verify-capture", action="store_true", help="clone each saved snapshot outside timing")
+    parser.add_argument("--pool-stats", action="store_true", help="record pool counters around each mode")
+    parser.add_argument("--label", default="", help="configuration label for A/B comparisons")
     parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--memory", default="2GiB")
     parser.add_argument("--storage", default="10GiB")
@@ -485,7 +563,7 @@ def parse_args(argv=None):
     args.modes = tuple(part.strip() for part in args.modes.split(","))
     args.lanes = tuple(int(part) for part in args.lanes.split(","))
     args.concurrency = tuple(int(part) for part in args.concurrency.split(","))
-    if (not args.modes or any(mode not in MODES for mode in args.modes)
+    if (not args.modes or any(mode not in MODES + CAPTURES for mode in args.modes)
             or not args.lanes or any(lane not in (0, 1) for lane in args.lanes)
             or not args.concurrency or any(count < 1 for count in args.concurrency)
             or min(args.warmups, args.batches) < 0 or args.samples < 1
@@ -495,6 +573,11 @@ def parse_args(argv=None):
         parser.error("invalid modes, lanes, concurrency, sample count, or timeout")
     if len(set(args.modes)) != len(args.modes) or len(set(args.lanes)) != len(args.lanes):
         parser.error("duplicate modes or lanes")
+    if args.dirty_mib < 0 or ((args.incremental or args.verify_capture or args.dirty_mib)
+                              and not set(args.modes).intersection(CAPTURES)):
+        parser.error("capture options need save or hibernate mode and a nonnegative dirty size")
+    if args.incremental and args.restore_mode not in ("auto", "mmap"):
+        parser.error("--incremental requires auto or mmap restore")
     return args
 
 
@@ -509,20 +592,29 @@ def main(argv=None):
     output_dir = args.output or Path(f"/var/tmp/kumabox-bench-{run_id}")
     cli = KumaBox(binary, ["--config", args.config] if args.config else [], args.command_timeout)
     image, _ = cli.json("image", "inspect", args.image)
+    golden = None
+    if args.golden:
+        golden, _ = cli.json("snapshot", "inspect", args.golden)
+        if (golden.get("kind") != "full" or not golden.get("id")
+                or golden.get("image_digest") != image.get("manifest_digest")):
+            raise SystemExit("--golden must be a full snapshot of --image")
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     metadata = {"run_id": run_id, "started_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "image_reference": args.image, "image": image, "host": host_metadata(),
                 "binary_version": optional_output(binary, "version", "--json"),
                 "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                "parameters": vars(args).copy(),
-                "timing_contract": "operation_ms=CLI call; ready_ms=CLI call plus first successful guest /bin/true; setup, cgroup reads, and cleanup excluded"}
+                "parameters": vars(args).copy(), "golden_id": golden["id"] if golden else None,
+                "timing_contract": "operation_ms=CLI call; ready_ms=CLI call plus first successful guest /bin/true; capture modes use operation_ms with setup and verification excluded; cgroup reads and cleanup excluded"}
     metadata["parameters"]["output"] = str(output_dir)
     (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str) + "\n")
     bench = Benchmark(args, cli, run_id, output_dir)
     try:
         for lane in args.lanes:
-            snapshot = bench.prepare_clone(lane) if "clone" in args.modes else None
+            snapshot = None
+            if set(args.modes).intersection(("clone", *CAPTURES)):
+                snapshot = golden["id"] if golden else bench.prepare_clone(lane)
             for mode in args.modes:
+                bench.inventory(lane, mode, "before")
                 exec_source = bench.create_ready("exec-source", lane) if mode == "exec" else None
                 try:
                     bench.run_serial(mode, lane, snapshot, exec_source)
@@ -531,6 +623,7 @@ def main(argv=None):
                         bench.cleanup_sandbox(exec_source)
                 if mode in ("cold", "clone"):
                     bench.run_bursts(mode, lane, snapshot)
+                bench.inventory(lane, mode, "after")
     finally:
         remaining = bench.cleanup()
         bench.report()
