@@ -42,8 +42,12 @@ func (r imageReporter) Committed(value types.Image) error {
 }
 
 func registerStreams(mux *http.ServeMux, app *core.Application) {
-	rpc.Register(mux, "sandbox.exec", func(ctx context.Context, s *rpc.Session, p rpc.Target[types.Command]) (any, error) {
-		return app.Sandboxes.Exec(ctx, p.Reference, p.Options, s.Input, s.Output("stdout"), s.Output("stderr"))
+	rpc.Register(mux, "sandbox.exec", func(ctx context.Context, s *rpc.Session, p rpc.ExecRequest) (any, error) {
+		var input io.Reader = s.Input
+		if p.NoStdin {
+			input = nil
+		}
+		return app.Sandboxes.Exec(ctx, p.Reference, p.Options, input, s.Output("stdout"), s.Output("stderr"))
 	})
 	rpc.Register(mux, "sandbox.logs", func(ctx context.Context, s *rpc.Session, p rpc.Target[types.SandboxLogOptions]) (any, error) {
 		return nil, app.Sandboxes.Logs(ctx, p.Reference, p.Options, s.Output("stdout"))

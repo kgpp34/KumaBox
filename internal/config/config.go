@@ -102,6 +102,8 @@ type Snapshots struct {
 
 // Sandbox contains host disk and compensation policy.
 type Sandbox struct {
+	// ExecIdleTimeout enables one idle non-interactive connection per guest.
+	ExecIdleTimeout time.Duration `mapstructure:"exec_idle_timeout"`
 	// DiskPoolSize preformats one-use default-size ext4 roots for cold creates.
 	DiskPoolSize int `mapstructure:"disk_pool_size"`
 	// Ext4Binary is the mkfs.ext4 executable name or absolute path.
@@ -343,6 +345,9 @@ func (c *Config) Validate() error {
 	if c.Snapshots.AccessFlushInterval < 0 || c.Snapshots.AccessBufferSize <= 0 {
 		return errors.New("snapshot access interval must be nonnegative and buffer size positive")
 	}
+	if c.Sandbox.ExecIdleTimeout < 0 {
+		return errors.New("sandbox.exec_idle_timeout cannot be negative")
+	}
 	if c.Sandbox.DiskPoolSize < 0 || c.Sandbox.DiskPoolSize > 64 || c.VMM.CgroupPoolSize < 0 || c.VMM.CgroupPoolSize > 256 {
 		return errors.New("sandbox.disk_pool_size must be 0..64 and vmm.cgroup_pool_size must be 0..256")
 	}
@@ -467,9 +472,10 @@ func NewLoader() *Loader {
 		"sandbox.disk_pool_size":          defaults.Sandbox.DiskPoolSize,
 		"vmm.cgroup_pool_size":            defaults.VMM.CgroupPoolSize,
 		"sandbox.ext4_binary":             defaults.Sandbox.Ext4Binary, "sandbox.cleanup_timeout": defaults.Sandbox.CleanupTimeout,
-		"sandbox.stop_timeout":    defaults.Sandbox.StopTimeout,
-		"sandbox.machine_id_sync": defaults.Sandbox.MachineIDSync,
-		"network.ebpf.subnet":     defaults.Network.EBPF.Subnet, "network.ebpf.pin_dir": defaults.Network.EBPF.PinDir,
+		"sandbox.stop_timeout":      defaults.Sandbox.StopTimeout,
+		"sandbox.exec_idle_timeout": defaults.Sandbox.ExecIdleTimeout,
+		"sandbox.machine_id_sync":   defaults.Sandbox.MachineIDSync,
+		"network.ebpf.subnet":       defaults.Network.EBPF.Subnet, "network.ebpf.pin_dir": defaults.Network.EBPF.PinDir,
 		"network.ebpf.tap_pool_size":   defaults.Network.EBPF.TAPPoolSize,
 		"network.ebpf.tap_pool_queues": []int{2, 4},
 		"network.dns":                  defaults.Network.DNS, "network.scope": defaults.Network.Scope,

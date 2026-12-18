@@ -148,6 +148,7 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if err != nil {
 		return types.Snapshot{}, err
 	}
+	s.lifecycle.dependencies.execPool.drop(record.ID, nil)
 	stoppedFilesystemOnly := request.FilesystemOnly && !hibernate && record.State == types.SandboxStateStopped
 	if !stoppedFilesystemOnly && (record.State != types.SandboxStateRunning || record.Generation < 2) {
 		return types.Snapshot{}, errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, fmt.Errorf("sandbox %s in state %s cannot be snapshotted", record.ID, record.State))

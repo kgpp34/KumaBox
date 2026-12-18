@@ -138,6 +138,8 @@ still applies all workload limits before starting the VMM.
 
 Set `pool_refill_workers` (default 1, range 1–16) to refill disk, golden and cgroup pools concurrently within each pool. Each pool caps workers at its capacity. Higher settings can compete with foreground I/O.
 
+Set `sandbox.exec_idle_timeout: 5s` to reuse non-interactive exec connections with an updated guest agent (default off, up to 256 guests). Interactive commands and legacy agents use dedicated connections. Failed commands are never replayed.
+
 Pass `--cpuset-cpus auto` to `run`, `create` or `clone` for load-aware placement
 within the effective host CPU set. The daemon prefers one shared last-level cache,
 then one NUMA node, then multiple nodes. CPUs can be shared. This policy does

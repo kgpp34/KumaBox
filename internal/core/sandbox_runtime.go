@@ -488,6 +488,7 @@ func (s *SandboxService) stopLocked(
 		return record, nil
 	}
 
+	s.dependencies.execPool.drop(record.ID, nil)
 	processGeneration, err := stopProcessGeneration(record)
 	if err != nil {
 		return record, err
@@ -706,6 +707,9 @@ func (s *SandboxService) Logs(ctx context.Context, reference string, options San
 func (s *SandboxService) Exec(ctx context.Context, reference string, command types.Command, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if err := command.Validate(); err != nil {
 		return 0, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+	}
+	if stdin == nil && s != nil && s.dependencies.execPool != nil {
+		return s.execWithoutInput(ctx, reference, command, stdout, stderr)
 	}
 	exitCode := 0
 	err := s.withGuestAgent(ctx, reference, "execute sandbox command", func(connection io.ReadWriteCloser) error {

@@ -126,6 +126,8 @@ sudo ./bin/kumabox clone golden --name demo-copy
 
 `pool_refill_workers` 控制磁盘、Golden 和 cgroup 各自的并行补充数，默认 1，可设为 1–16，不超过各池容量。调高后需关注后台补充对前台 I/O 的影响。
 
+设置 `sandbox.exec_idle_timeout: 5s` 可让新版 Guest Agent 复用无标准输入的 exec 连接，默认关闭，最多缓存 256 个沙箱。交互命令和旧版 Agent 继续使用独立连接。断线不会自动重放命令。
+
 给 `run`、`create` 或 `clone` 加上 `--cpuset-cpus auto`，daemon 会在宿主机允许的 CPU
 范围内按已分配负载选核，优先使用同一个末级缓存域。单个缓存域放不下时优先留在同一
 NUMA 节点。CPU 可以共享，内存分配策略保持不变。

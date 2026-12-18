@@ -133,7 +133,7 @@ func (s *MaintenanceService) CollectWithPolicy(ctx context.Context, policy types
 // Exec streams independent stdin/stdout/stderr and returns the guest exit code.
 func (s *SandboxService) Exec(ctx context.Context, ref string, command types.Command, input io.Reader, out, stderr io.Writer) (int, error) {
 	var result int
-	err := s.call(ctx, "exec", rpc.Target[types.Command]{Reference: ref, Options: command}, &result, rpc.Streams{Input: input, Output: out, Error: stderr})
+	err := s.call(ctx, "exec", rpc.ExecRequest{Reference: ref, Options: command, NoStdin: input == nil}, &result, rpc.Streams{Input: input, Output: out, Error: stderr})
 	return result, err
 }
 

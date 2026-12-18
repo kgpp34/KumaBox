@@ -11,6 +11,13 @@ type Target[T any] struct {
 	Options   T
 }
 
+// ExecRequest preserves the old target layout. Older clients stream stdin.
+type ExecRequest struct {
+	Reference string
+	Options   types.Command
+	NoStdin   bool
+}
+
 // Named selects a named child resource such as a disk or background process.
 type Named struct {
 	Reference string

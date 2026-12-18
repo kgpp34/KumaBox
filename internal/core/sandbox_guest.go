@@ -114,7 +114,10 @@ func (s *SandboxService) withGuestAgent(ctx context.Context, reference, operatio
 		return errdefs.WithContext(err, errdefs.ContextInfo{Operation: operation, Entity: reference, Phase: "connect guest agent", Action: "the guest agent may still be starting; retry shortly or inspect its service"})
 	}
 	defer connection.Close() //nolint:errcheck // completed read/write transport
-	err = run(connection)
+	return guestOperationError(run(connection), reference, operation)
+}
+
+func guestOperationError(err error, reference, operation string) error {
 	if err == nil {
 		return nil
 	}

@@ -69,6 +69,7 @@ type SandboxReporter interface {
 // sandboxDependencies names every adapter and policy consumed by SandboxService.
 // Keeping construction package-local avoids turning test seams into public API.
 type sandboxDependencies struct {
+	execPool            *execPool
 	golden              *goldenPool
 	diskPool, scopePool *resourcePool
 	// roots fence external volumes away from KumaBox-owned cleanup trees.
@@ -262,7 +263,7 @@ func OpenSandbox(ctx context.Context, configuration config.Config, reporter Sand
 		return nil, errors.Join(err, networks.Close(), store.Close())
 	}
 	service, err := newSandboxService(sandboxDependencies{
-		roots: configuration.Paths, paths: sandboxPaths, imagePaths: imagePaths, images: images.NewGuard(imagePaths, imageCatalog),
+		execPool: newExecPool(configuration.Sandbox.ExecIdleTimeout), roots: configuration.Paths, paths: sandboxPaths, imagePaths: imagePaths, images: images.NewGuard(imagePaths, imageCatalog),
 		catalog: sandboxCatalog, disks: disks, networks: networks, runtimes: runtimes, reporter: reporter,
 		store: store, defaultVMM: defaultVMM, defaultNetwork: types.NetworkBackendEBPF,
 		cleanupTimeout: max(configuration.Sandbox.CleanupTimeout, configuration.Network.CleanupTimeout),
@@ -286,6 +287,7 @@ func (s *SandboxService) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.dependencies.execPool.close()
 	err := errors.Join(s.dependencies.golden.stop(""), s.dependencies.scopePool.close(), s.dependencies.diskPool.close(), s.dependencies.networks.Close())
 	if s.dependencies.store != nil {
 		err = errors.Join(err, s.dependencies.store.Close())
