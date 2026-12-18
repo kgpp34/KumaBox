@@ -284,3 +284,40 @@ func TestMergeEnvironmentReplacesInheritedValues(t *testing.T) {
 		t.Fatalf("environment = %#v, want %#v", got, want)
 	}
 }
+
+func TestReusableExecSequentialAndLegacy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, guest := net.Pipe()
+	defer func() { _ = client.Close() }()
+	server := &Server{logger: log.New(io.Discard, "", 0), connections: make(map[net.Conn]struct{})}
+	done := make(chan struct{})
+	go func() { defer close(done); server.handle(ctx, guest) }()
+	for _, arg := range []string{"one", "two", "three"} {
+		var out bytes.Buffer
+		code, keep, err := RunReusable(ctx, client, types.Command{Args: []string{"sh", "-c", "cat; printf " + arg + "; exit 7"}}, &out, nil)
+		if err != nil || !keep || code != 7 || out.String() != arg {
+			t.Fatalf("%s: code=%d keep=%t output=%q err=%v", arg, code, keep, out.String(), err)
+		}
+	}
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("idle server did not exit")
+	}
+
+	old, peer := net.Pipe()
+	defer func() { _ = old.Close() }()
+	go func() {
+		defer func() { _ = peer.Close() }()
+		d := NewDecoder(peer)
+		_, _ = d.Decode()
+		_, _ = d.Decode()
+		_ = NewEncoder(peer).Encode(Message{Type: MessageExit, ExitCode: 3})
+	}()
+	code, keep, err := RunReusable(ctx, old, types.Command{Args: []string{"true"}}, nil, nil)
+	if err != nil || keep || code != 3 {
+		t.Fatalf("legacy: %d %t %v", code, keep, err)
+	}
+}

@@ -18,7 +18,7 @@ import (
 
 const processWaitDelay = 2 * time.Second
 
-// Server accepts one operation per connection. Foreground commands belong to
+// Server accepts one operation or a negotiated sequence of execs. Foreground commands belong to
 // their connections; detached commands belong to the server's bounded table.
 type Server struct {
 	listener net.Listener
@@ -122,7 +122,27 @@ func (s *Server) handle(ctx context.Context, connection net.Conn) {
 			s.logger.Printf("forward guest port: %v", err)
 		}
 	case MessageExec, MessageExecV2:
-		s.runCommand(ctx, connection, decoder, encoder, first)
+		for {
+			if first.Reuse {
+				// Consume stdin_close before launching. A fast command must
+				// not leave input frames queued for the next command.
+				end, err := decoder.Decode()
+				if err != nil || end.Type != MessageStdinClose {
+					_ = encoder.sendError("exec reuse requires closed stdin")
+					return
+				}
+			}
+			if !s.runCommand(ctx, connection, decoder, encoder, first) {
+				return
+			}
+			// The disconnect monitor ended on a read deadline. Its scanner
+			// cannot be reused. Clients wait for Exit before sending more.
+			decoder, encoder = NewDecoder(connection), NewEncoder(connection)
+			first, err = decoder.Decode()
+			if err != nil || (first.Type != MessageExec && first.Type != MessageExecV2) {
+				return
+			}
+		}
 	case MessageSpawn, MessageProcesses, MessageSignal, MessageLogs, MessageAttach, MessageProcessStdin, MessageProcessResize:
 		s.handleProcess(ctx, connection, decoder, encoder, first)
 	case MessageFileRead, MessageFileWrite, MessageFileList, MessageFileStat, MessageFileMkdir, MessageFileRemove, MessageFileRename:
@@ -174,10 +194,10 @@ func (s *Server) handle(ctx context.Context, connection net.Conn) {
 	}
 }
 
-func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder *Decoder, encoder *Encoder, request Message) {
+func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder *Decoder, encoder *Encoder, request Message) bool {
 	if err := request.command().Validate(); err != nil {
 		_ = encoder.sendError("exec: %v", err)
-		return
+		return false
 	}
 
 	ctx, cancel := context.WithCancel(parent)
@@ -185,12 +205,12 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 	command := exec.CommandContext(ctx, request.Argv[0], request.Argv[1:]...) //nolint:gosec // argv comes from the owner-only host channel and is never passed through a shell
 	if err := prepareCommand(command, request); err != nil {
 		_ = encoder.sendError("exec: %v", err)
-		return
+		return false
 	}
 	input, err := command.StdinPipe()
 	if err != nil {
 		_ = encoder.sendError("exec: open stdin: %v", err)
-		return
+		return false
 	}
 	stdout := &framedWriter{messageType: MessageStdout, encoder: encoder, cancel: cancel}
 	stderr := &framedWriter{messageType: MessageStderr, encoder: encoder, cancel: cancel}
@@ -198,7 +218,10 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 	if err := command.Start(); err != nil {
 		_ = input.Close()
 		_ = encoder.sendError("exec: start %s: %v", request.Argv[0], err)
-		return
+		return false
+	}
+	if request.Reuse {
+		_ = input.Close()
 	}
 	inputDone := make(chan error, 1)
 	go func() {
@@ -213,7 +236,7 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 		_ = command.Wait()
 		_ = connection.SetReadDeadline(time.Now())
 		<-inputDone
-		return
+		return false
 	}
 	waitErr := command.Wait()
 	cancel()
@@ -222,11 +245,11 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 
 	if outputErr := errors.Join(stdout.err(), stderr.err()); outputErr != nil {
 		s.logger.Printf("stream command output: %v", outputErr)
-		return
+		return false
 	}
 	if inputErr != nil {
 		_ = encoder.sendError("exec: receive stdin: %v", inputErr)
-		return
+		return false
 	}
 	exitCode := 0
 	var exitErr *exec.ExitError
@@ -238,11 +261,14 @@ func (s *Server) runCommand(parent context.Context, connection net.Conn, decoder
 		exitCode = processExitCode(command.ProcessState)
 	default:
 		_ = encoder.sendError("exec: wait %s: %v", request.Argv[0], waitErr)
-		return
+		return false
 	}
-	if err := encoder.Encode(Message{Type: MessageExit, ExitCode: exitCode}); err != nil {
+	reuse := request.Reuse && connection.SetReadDeadline(time.Time{}) == nil
+	if err := encoder.Encode(Message{Type: MessageExit, ExitCode: exitCode, Reuse: reuse}); err != nil {
 		s.logger.Printf("send command exit: %v", err)
+		return false
 	}
+	return reuse
 }
 
 func (m Message) command() types.Command {

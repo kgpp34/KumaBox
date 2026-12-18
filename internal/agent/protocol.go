@@ -104,6 +104,8 @@ type Message struct {
 	FileEvent   *types.FileWatchEvent `json:"file_event,omitempty"`
 	// Type selects the fields and transition represented by this message.
 	Type string `json:"type"`
+	// Reuse negotiates sequential, non-interactive execs on one connection.
+	Reuse bool `json:"reuse,omitempty"`
 	// Argv contains the executable and arguments for MessageExec.
 	Argv []string `json:"argv,omitempty"`
 	// Env contains environment overrides for MessageExec.

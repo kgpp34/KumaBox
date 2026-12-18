@@ -16,12 +16,25 @@ var errMissingExit = errors.New("agent connection closed before an exit frame")
 // closes the guest process input immediately; nil output writers discard their
 // streams.
 func Run(ctx context.Context, connection io.ReadWriteCloser, command types.Command, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return run(ctx, connection, command, stdin, stdout, stderr, nil)
+}
+
+// RunReusable executes one non-interactive command. Only an explicit exit
+// acknowledgement transfers ownership of the open connection back to the caller.
+// Older agents ignore the optional request field and still run exactly once.
+func RunReusable(ctx context.Context, connection io.ReadWriteCloser, command types.Command, stdout, stderr io.Writer) (int, bool, error) {
+	var reusable bool
+	code, err := run(ctx, connection, command, nil, stdout, stderr, &reusable)
+	return code, reusable, err
+}
+
+func run(ctx context.Context, connection io.ReadWriteCloser, command types.Command, stdin io.Reader, stdout, stderr io.Writer, reuse *bool) (int, error) {
 	if err := command.Validate(); err != nil {
 		return 0, fmt.Errorf("validate agent command: %w", err)
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	context.AfterFunc(sessionCtx, func() { _ = connection.Close() })
+	stopClose := context.AfterFunc(sessionCtx, func() { _ = connection.Close() })
 
 	encoder := NewEncoder(connection)
 	decoder := NewDecoder(connection)
@@ -29,7 +42,7 @@ func Run(ctx context.Context, connection io.ReadWriteCloser, command types.Comma
 	if command.Cwd != "" || command.User != "" {
 		kind = MessageExecV2
 	}
-	if err := encoder.Encode(Message{Type: kind, Argv: command.Args, Env: command.Env, Cwd: command.Cwd, User: command.User}); err != nil {
+	if err := encoder.Encode(Message{Type: kind, Reuse: reuse != nil, Argv: command.Args, Env: command.Env, Cwd: command.Cwd, User: command.User}); err != nil {
 		return 0, fmt.Errorf("send exec frame: %w", err)
 	}
 
@@ -42,7 +55,12 @@ func Run(ctx context.Context, connection io.ReadWriteCloser, command types.Comma
 			defer close(inputDone)
 			_ = encoder.Encode(Message{Type: MessageStdinClose})
 		}()
-		defer func() { _ = connection.Close(); <-inputDone }()
+		defer func() {
+			if reuse == nil || !*reuse {
+				_ = connection.Close()
+			}
+			<-inputDone
+		}()
 	} else {
 		go sendInput(stdin, encoder, &inputError, cancel)
 	}
@@ -78,6 +96,9 @@ func Run(ctx context.Context, connection io.ReadWriteCloser, command types.Comma
 		case MessageExit:
 			if inputErr := storedInputError(&inputError); inputErr != nil {
 				return 0, inputErr
+			}
+			if reuse != nil && message.Reuse && ctx.Err() == nil {
+				*reuse = stopClose()
 			}
 			return message.ExitCode, nil
 		case MessageError:
