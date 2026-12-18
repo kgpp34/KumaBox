@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kumabox/kumabox/internal/errdefs"
@@ -42,7 +45,7 @@ func (d *Driver) Snapshot(ctx context.Context, plan vmm.SnapshotPlan) (returnErr
 	// Resume before merging private pages, especially on non-reflink storage.
 	defer func() {
 		returnErr = errors.Join(returnErr, d.finishCapture(ctx, plan.Process))
-		if returnErr == nil && plan.Incremental {
+		if returnErr == nil && plan.Incremental && d.snapshotDelta {
 			returnErr = d.mergeCapture(ctx, plan)
 		}
 	}()
@@ -71,7 +74,7 @@ func (d *Driver) Hibernate(ctx context.Context, plan vmm.SnapshotPlan, persist f
 	if err := d.capturePaused(ctx, plan); err != nil {
 		return err
 	}
-	if plan.Incremental {
+	if plan.Incremental && d.snapshotDelta {
 		if err := d.mergeCapture(ctx, plan); err != nil {
 			return err
 		}
@@ -86,14 +89,37 @@ func (d *Driver) Hibernate(ctx context.Context, plan vmm.SnapshotPlan, persist f
 	return d.Stop(ctx, plan.Process, types.StopOptions{Force: true})
 }
 
+// Probe the running monitor, which may predate a daemon or binary upgrade.
+// CH v55+ uses the ordinary snapshot request to clone its CoW source and
+// overlay private pages. The Delta extension has no standard feature bit.
+func (d *Driver) checkIncremental(ctx context.Context, process vmm.Process) error {
+	if _, err := d.incrementalBase(process); err != nil {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
+	}
+	var ping struct {
+		Version string `json:"version"`
+		PID     int    `json:"pid"`
+	}
+	if err := d.monitorGET(ctx, process.APISocket, nil, probeTimeout, "vmm.ping", &ping); err != nil {
+		return fmt.Errorf("probe incremental snapshot support: %w", err)
+	}
+	if ping.PID != process.PID {
+		return errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, errors.New("monitor changed during snapshot probe"))
+	}
+	if d.snapshotDelta {
+		return nil
+	}
+	major, _, ok := strings.Cut(strings.TrimPrefix(ping.Version, "v"), ".")
+	n, err := strconv.Atoi(major)
+	if !ok || err != nil || n < 55 {
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("incremental capture requires Cloud Hypervisor v55+ or a configured Delta build, got %q", ping.Version))
+	}
+	return nil
+}
+
 func (d *Driver) pauseForCapture(ctx context.Context, plan vmm.SnapshotPlan) error {
 	if err := plan.Validate(); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
-	}
-	if plan.Incremental {
-		if _, err := d.incrementalBase(plan.Process); err != nil {
-			return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, err)
-		}
 	}
 	if _, err := d.RecoverCapture(ctx, plan.Process.SandboxID, plan.Process.Generation); err != nil {
 		return err
@@ -104,6 +130,11 @@ func (d *Driver) pauseForCapture(ctx context.Context, plan vmm.SnapshotPlan) err
 	}
 	if observation.State != vmm.ProcessRunning || observation.Process.PID != plan.Process.PID || observation.Process.StartTicks != plan.Process.StartTicks {
 		return errdefs.New(errdefs.ClassConflict, errdefs.CodeStateConflict, errors.New("sandbox VMM changed before snapshot capture"))
+	}
+	if plan.Incremental {
+		if err := d.checkIncremental(ctx, plan.Process); err != nil {
+			return err
+		}
 	}
 	info, err := d.liveInfo(ctx, plan.Process)
 	if err != nil {
@@ -175,7 +206,7 @@ func refuseExternalDevices(info vmInfo) error {
 func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error {
 	if !plan.FilesystemOnly {
 		request := map[string]string{"destination_url": "file://" + plan.Destination}
-		if plan.Incremental {
+		if plan.Incremental && d.snapshotDelta {
 			request["mode"] = "Delta"
 		}
 		payload, err := json.Marshal(request)
@@ -195,6 +226,13 @@ func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if plan.Incremental && !d.snapshotDelta {
+		for _, name := range []string{"config.json", "state.json", "memory-ranges"} {
+			if err := regularSnapshotFile(filepath.Join(plan.Destination, name)); err != nil {
+				return fmt.Errorf("incomplete native CoW snapshot: %w", err)
+			}
+		}
 	}
 	for _, file := range plan.WritableFiles {
 		if err := storage.CloneFile(file.Destination, file.Source); err != nil {

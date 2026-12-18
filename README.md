@@ -147,22 +147,25 @@ recompute queue affinity on the destination host.
 
 ### Incremental memory capture
 
-`snapshot save` and `hibernate` accept `--incremental` after a private mmap
-restore (`CopyOnWrite`). The monitor must implement
-[Cloud Hypervisor Delta capture](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs).
-KumaBox retains a hard link to the memory base for the lifetime of the VMM.
-A missing base or unsupported Delta format fails the request. Omit the flag
-for a full capture. This option is incompatible with `--filesystem-only`.
+Use `--incremental` with `snapshot save` or `hibernate` after private mmap
+restore. KumaBox checks the running VMM and retained base before pausing.
+Cloud Hypervisor v55+ automatically attempts to reflink the base and write
+private pages. It can fall back to writing all guest memory.
+
+Only for a build implementing [Delta](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs),
+set `vmm.cloud_hypervisor.snapshot_delta: true` in the daemon configuration.
+This extension is not advertised by the version API. It requires a retained
+hard link to the base and fails if the monitor omits the requested delta.
+Both paths publish independent snapshots. The flag excludes `--filesystem-only`.
 
 ```bash
 sudo ./bin/kumabox clone golden --name worker --restore-mode mmap --cpuset-cpus auto
 sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
 ```
 
-KumaBox merges pages changed since restore into a private copy of the base.
-The published snapshot is self-contained. Without reflink support, a sparse
-copy can increase latency and disk usage. Save resumes the guest before the
-merge. Hibernate waits for a durable snapshot before stopping.
+With Delta, save resumes the guest before merging changes into a private copy.
+Hibernate waits for a durable snapshot before stopping. Without reflinks,
+making the private copy can increase latency and disk usage.
 
 ## API and SDKs
 

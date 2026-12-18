@@ -250,6 +250,8 @@ type Admission struct {
 
 // CloudHypervisor contains executable and bounded lifecycle waits.
 type CloudHypervisor struct {
+	// SnapshotDelta selects the optional CH_DELTA extension for incremental requests.
+	SnapshotDelta bool `mapstructure:"snapshot_delta"`
 	// Binary is the cloud-hypervisor executable name or absolute path.
 	Binary string `mapstructure:"binary"`
 	// StartupTimeout bounds process and API readiness.
@@ -459,6 +461,7 @@ func NewLoader() *Loader {
 		"vmm.cloud_hypervisor.stop_grace":      defaults.VMM.CloudHypervisor.StopGrace,
 		"vmm.cloud_hypervisor.abort_grace":     defaults.VMM.CloudHypervisor.AbortGrace,
 		"vmm.cloud_hypervisor.no_watchdog":     defaults.VMM.CloudHypervisor.NoWatchdog,
+		"vmm.cloud_hypervisor.snapshot_delta":  defaults.VMM.CloudHypervisor.SnapshotDelta,
 		"vmm.cloud_hypervisor.disk_queue_size": defaults.VMM.CloudHypervisor.DiskQueueSize,
 		"admission.min_free_memory":            defaults.Admission.MinFreeMemory,
 		"admission.min_free_disk":              defaults.Admission.MinFreeDisk,

@@ -276,19 +276,32 @@ func TestCaptureRecoveryRetriesAfterControllerRestart(t *testing.T) {
 
 func TestIncrementalCaptureLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		name                           string
-		hibernate, unsupported, noBase bool
+		name                                                  string
+		hibernate, unsupported, noBase, native, old, wrongPID bool
 	}{
 		{name: "save"},
 		{name: "missing delta", unsupported: true},
+		{name: "stock v55", native: true},
+		{name: "stock v54", old: true},
+		{name: "replaced monitor", wrongPID: true},
+		{name: "missing native files", native: true, unsupported: true},
 		{name: "missing base", noBase: true},
 		{name: "hibernate persist failure", hibernate: true},
 		{name: "hibernate missing delta", hibernate: true, unsupported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var paused, requested atomic.Bool
+			var pid atomic.Int64
+			reject := tc.noBase || tc.old || tc.wrongPID
 			driver, plan := captureTestDriver(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
+				case "/api/v1/vmm.ping":
+					version := "55.0.0"
+					if tc.old {
+						version = "54.0.0"
+					}
+					_, _ = fmt.Fprintf(w, `{"version":%q,"pid":%d}`, version, pid.Load())
+					return
 				case "/api/v1/vm.info":
 					state := "Running"
 					if paused.Load() {
@@ -297,13 +310,13 @@ func TestIncrementalCaptureLifecycle(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"state":%q}`, state)
 					return
 				case "/api/v1/vm.pause":
-					if tc.noBase {
-						t.Error("paused without a retained base")
+					if reject {
+						t.Error("paused after failed preflight")
 					}
 					paused.Store(true)
 				case "/api/v1/vm.snapshot":
 					var req map[string]string
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["mode"] != "Delta" || !paused.Load() {
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req["mode"] == "Delta") == tc.native || (tc.native && len(req) != 1) || !paused.Load() {
 						t.Errorf("bad Delta request %v, %v", req, err)
 					}
 					requested.Store(true)
@@ -314,6 +327,11 @@ func TestIncrementalCaptureLifecycle(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusNoContent)
 			}))
+			pid.Store(int64(plan.Process.PID))
+			if tc.wrongPID {
+				pid.Add(1)
+			}
+			driver.snapshotDelta = !tc.native && !tc.old
 			plan.Incremental = true
 			if !tc.noBase {
 				src := t.TempDir()
@@ -324,7 +342,13 @@ func TestIncrementalCaptureLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !tc.unsupported {
+			if tc.native && !tc.unsupported {
+				for name, content := range map[string]string{"memory-ranges": "aXYdefgh", "config.json": "{}", "state.json": "{}"} {
+					if err := os.WriteFile(filepath.Join(plan.Destination, name), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else if !tc.unsupported {
 				writeDeltaFixture(t, plan.Destination, []memoryRange{{1, 2}}, "XY")
 			}
 			checkMerged := func() {
@@ -352,7 +376,7 @@ func TestIncrementalCaptureLifecycle(t *testing.T) {
 					checkMerged()
 				}
 			}
-			if (err != nil) != (tc.noBase || tc.unsupported || tc.hibernate) || paused.Load() || requested.Load() == tc.noBase {
+			if (err != nil) != (reject || tc.unsupported || tc.hibernate) || paused.Load() || requested.Load() == reject {
 				t.Fatalf("err=%v paused=%v requested=%v", err, paused.Load(), requested.Load())
 			}
 			if _, err := driver.paths.ReadCapture(plan.Process.SandboxID); !os.IsNotExist(err) {

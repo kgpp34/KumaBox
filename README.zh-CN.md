@@ -131,19 +131,22 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 
 ### 增量内存快照
 
-通过私有内存 mmap（`CopyOnWrite`）恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时
-使用 `--incremental`。VMM 需要支持 [Cloud Hypervisor Delta 捕获](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs)。
-daemon 会在 VMM 存活期间为内存基线保留一个硬链接。缺少基线或不支持 Delta 时请求会报错。
-省略该参数可执行全量捕获。该参数与 `--filesystem-only` 互斥。
+通过私有内存 mmap 恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时使用 `--incremental`。
+KumaBox 会在暂停前检查运行中的 VMM 和保留的基线。默认使用官方 Cloud Hypervisor v55+
+原生路径，VMM 尝试 reflink 基线并写入私有页，条件不满足时可能回退为全量写入。
+
+仅在 VMM 实现 [Delta 扩展](https://github.com/cocoonstack/cloud-hypervisor/blob/e5556d2a2459875389795abe477160219543e308/vmm/src/guest_memory_delta.rs)
+时，在 daemon 配置中启用 `vmm.cloud_hypervisor.snapshot_delta: true`。版本接口不会声明该扩展。
+基线由硬链接保留。请求 Delta 后若缺少增量文件，保存会失败。两种路径均发布可独立恢复的快照。
+`--incremental` 与 `--filesystem-only` 互斥。
 
 ```bash
 sudo ./bin/kumabox clone golden --name worker --restore-mode mmap --cpuset-cpus auto
 sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
 ```
 
-KumaBox 将本次恢复以来变化的内存页合并到基线的私有副本，发布后的快照可独立恢复。
-文件系统不支持 reflink 时会回退到稀疏复制，可能增加耗时和磁盘占用。
-普通保存会先恢复 VM 运行再合并，休眠会等快照持久化成功才停机。
+使用 Delta 时，普通保存先恢复 VM 运行再合并，休眠会等快照持久化成功才停机。
+不支持 reflink 时合并需稀疏复制基线，可能增加耗时和磁盘占用。
 
 ## API 与 SDK
 

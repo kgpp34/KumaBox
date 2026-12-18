@@ -34,6 +34,7 @@ func openVMMRegistry(configuration config.Config) (*vmm.Registry, error) {
 		StopGrace:      configuration.VMM.CloudHypervisor.StopGrace,
 		AbortGrace:     configuration.VMM.CloudHypervisor.AbortGrace,
 		NoWatchdog:     configuration.VMM.CloudHypervisor.NoWatchdog,
+		SnapshotDelta:  configuration.VMM.CloudHypervisor.SnapshotDelta,
 		DiskQueueSize:  configuration.VMM.CloudHypervisor.DiskQueueSize,
 		Isolation: cloudhypervisor.Isolation{
 			Enabled:  configuration.VMM.Isolation.Enabled(),

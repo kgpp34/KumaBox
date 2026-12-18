@@ -64,7 +64,7 @@ func newSaveCommand(configuration configProvider) *cobra.Command {
 	}
 	command.Flags().StringVar(&name, "name", "", "optional unique snapshot name")
 	command.Flags().StringVar(&description, "description", "", "optional snapshot description")
-	command.Flags().BoolVar(&incremental, "incremental", false, "capture changed memory pages from an mmap restore (requires Cloud Hypervisor Delta support)")
+	command.Flags().BoolVar(&incremental, "incremental", false, "request CoW capture after mmap restore (Cloud Hypervisor v55+ or configured Delta extension)")
 	command.Flags().BoolVar(&filesystemOnly, "filesystem-only", false, "capture only writable disks without dumping VMM memory (allows stopped sandboxes)")
 	command.MarkFlagsMutuallyExclusive("incremental", "filesystem-only")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the saved snapshot as indented JSON")
@@ -111,7 +111,7 @@ func NewHibernateCommand(configuration func() config.Config) *cobra.Command {
 	}
 	command.Flags().StringVar(&name, "name", "", "optional unique snapshot name")
 	command.Flags().StringVar(&description, "description", "", "optional snapshot description")
-	command.Flags().BoolVar(&incremental, "incremental", false, "capture changed memory pages from an mmap restore (requires Cloud Hypervisor Delta support)")
+	command.Flags().BoolVar(&incremental, "incremental", false, "request CoW capture after mmap restore (Cloud Hypervisor v55+ or configured Delta extension)")
 	command.Flags().BoolVar(&filesystemOnly, "filesystem-only", false, "capture only writable disks without dumping VMM memory")
 	command.MarkFlagsMutuallyExclusive("incremental", "filesystem-only")
 	command.Flags().BoolVar(&asJSON, "json", false, "print the saved snapshot as indented JSON")

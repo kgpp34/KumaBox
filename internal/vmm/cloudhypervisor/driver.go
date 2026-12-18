@@ -55,6 +55,8 @@ type scopeManager interface {
 
 // Options configures the executable and bounded readiness wait.
 type Options struct {
+	// SnapshotDelta requires the optional CH_DELTA monitor extension.
+	SnapshotDelta bool
 	// Binary is an executable name or absolute path; empty selects cloud-hypervisor.
 	Binary string
 	// StartupTimeout bounds process/API readiness; zero selects ten seconds.
@@ -73,6 +75,7 @@ type Options struct {
 
 // Driver launches and observes Cloud Hypervisor processes.
 type Driver struct {
+	snapshotDelta bool
 	// paths owns runtime identity, sockets, command diagnostics, and logs.
 	paths vmm.Paths
 	// scopes places every child directly into a per-sandbox cgroup.
@@ -133,7 +136,8 @@ func New(paths vmm.Paths, scopes *cgroup.Manager, options Options) (*Driver, err
 		return nil, err
 	}
 	return &Driver{
-		paths: paths, scopes: scopes, binary: options.Binary,
+		snapshotDelta: options.SnapshotDelta,
+		paths:         paths, scopes: scopes, binary: options.Binary,
 		startupTimeout: options.StartupTimeout, stopGrace: options.StopGrace, abortGrace: options.AbortGrace,
 		noWatchdog: options.NoWatchdog, diskQueueSize: options.DiskQueueSize, isolation: options.Isolation,
 	}, nil
@@ -626,47 +630,54 @@ func (d *Driver) queryInfoTimeout(ctx context.Context, socket string, timeout ti
 }
 
 func (d *Driver) queryInfoWithClient(ctx context.Context, socket string, client *http.Client, timeout time.Duration) (vmInfo, error) {
+	var payload vmInfo
+	if err := d.monitorGET(ctx, socket, client, timeout, "vm.info", &payload); err != nil {
+		return vmInfo{}, err
+	}
+	if payload.State == "" {
+		return vmInfo{}, errors.New("cloud hypervisor vm.info omitted state")
+	}
+	return payload, nil
+}
+
+func (d *Driver) monitorGET(ctx context.Context, socket string, client *http.Client, timeout time.Duration, endpoint string, payload any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	release, err := d.acquireAPI(ctx, socket)
 	if err != nil {
-		return vmInfo{}, err
+		return err
 	}
 	defer release()
 	if client == nil {
 		var closeClient func()
 		client, closeClient, err = unixAPIClient(socket)
 		if err != nil {
-			return vmInfo{}, err
+			return err
 		}
 		defer closeClient()
 		client.Timeout = timeout
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/v1/vm.info", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/api/v1/"+endpoint, nil)
 	if err != nil {
-		return vmInfo{}, err
+		return err
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return vmInfo{}, err
+		return err
 	}
 	defer response.Body.Close() //nolint:errcheck // response decode error is authoritative
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxAPIResponse))
-		if response.StatusCode == http.StatusNotFound {
-			return vmInfo{}, fmt.Errorf("cloud hypervisor vm.info returned HTTP %d: %w", response.StatusCode, errVMNotCreated)
+		if endpoint == "vm.info" && response.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("cloud hypervisor vm.info returned HTTP %d: %w", response.StatusCode, errVMNotCreated)
 		}
-		return vmInfo{}, fmt.Errorf("cloud hypervisor vm.info returned HTTP %d", response.StatusCode)
+		return fmt.Errorf("cloud hypervisor %s returned HTTP %d", endpoint, response.StatusCode)
 	}
-	var payload vmInfo
 	decoder := json.NewDecoder(io.LimitReader(response.Body, maxAPIResponse+1))
-	if err := decoder.Decode(&payload); err != nil {
-		return vmInfo{}, fmt.Errorf("decode Cloud Hypervisor vm.info: %w", err)
+	if err := decoder.Decode(payload); err != nil {
+		return fmt.Errorf("decode Cloud Hypervisor %s: %w", endpoint, err)
 	}
-	if payload.State == "" {
-		return vmInfo{}, errors.New("cloud hypervisor vm.info omitted state")
-	}
-	return payload, nil
+	return nil
 }
 
 // openConsolePTY accepts only the kernel-owned /dev/pts/N shape returned by
