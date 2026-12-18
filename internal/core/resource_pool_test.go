@@ -58,6 +58,9 @@ func TestResourcePoolExclusiveHandoffAndShutdown(t *testing.T) {
 	if err := p.close(); err != nil {
 		t.Fatal(err)
 	}
+	if stats := p.report("test"); stats.Hits != 1 || stats.Refills != 3 || stats.Ready != 0 {
+		t.Fatal(stats)
+	}
 	if len(removed) != 2 || removed[ids[0]] || !removed[ids[1]] || !removed[ids[2]] {
 		t.Fatalf("removed %v", removed)
 	}
@@ -79,6 +82,9 @@ func TestResourcePoolDoesNotBlockOnEmpty(t *testing.T) {
 	<-started
 	if _, ok := p.take(); ok {
 		t.Fatal("pending resource handed out")
+	}
+	if p.report("test").Misses != 1 {
+		t.Fatal("missing miss counter")
 	}
 	if err := p.close(); err != nil {
 		t.Fatal(err)

@@ -55,3 +55,6 @@ func (*Provider) Delete(context.Context, types.SandboxID) error    { return ErrU
 func (*Provider) OwnedIDs(context.Context) ([]types.SandboxID, error) {
 	return nil, nil
 }
+
+// PoolStats reports the disabled pool on non-Linux hosts.
+func (*Provider) PoolStats() types.PoolStats { return types.PoolStats{Name: "tap"} }

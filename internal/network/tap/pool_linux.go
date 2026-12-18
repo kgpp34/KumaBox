@@ -19,6 +19,7 @@ import (
 	"github.com/vishvananda/netlink"
 
 	"github.com/kumabox/kumabox/internal/network"
+	"github.com/kumabox/kumabox/internal/poolstats"
 	"github.com/kumabox/kumabox/internal/storage"
 	"github.com/kumabox/kumabox/internal/types"
 )
@@ -58,6 +59,7 @@ type pooledTAP struct {
 // epoch survive daemon exit in the kernel alias. Reboot discards idle devices;
 // active leases still reserve their exact names for lifecycle recovery.
 type tapPool struct {
+	stats   poolstats.Counters
 	startMu sync.Mutex
 	mu      sync.Mutex
 	entries map[string]*pooledTAP
@@ -305,11 +307,13 @@ func (p *Provider) borrowTAP(ctx context.Context, shape tapShape, id types.Sandb
 	}
 	var entry *pooledTAP
 	if free := p.taps.ready[shape]; len(free) > 0 {
+		p.taps.stats.Hits.Add(1)
 		entry = free[len(free)-1]
 		p.taps.ready[shape] = free[:len(free)-1]
 	}
 	p.taps.mu.Unlock()
 	if entry == nil {
+		p.taps.stats.Misses.Add(1)
 		var err error
 		entry, err = p.newPooledTAP(shape)
 		if err != nil {
@@ -464,17 +468,12 @@ func (p *Provider) maintainPool(ctx context.Context, d *datapath, initial bool) 
 			if full {
 				break
 			}
-			entry, err := p.newPooledTAP(shape)
-			if err != nil {
+			start := time.Now()
+			if err := p.refillTAP(shape, d); err != nil {
+				p.taps.stats.Failures.Add(1)
 				break
 			}
-			if err := p.preparePoolLink(entry, d); err != nil {
-				p.poolFailure(entry, err)
-				break
-			}
-			if err := p.markPoolReady(entry); err != nil {
-				break
-			}
+			p.taps.stats.Refilled(start)
 		}
 	}
 }
@@ -506,4 +505,23 @@ func (p *Provider) releasePooledTAP(ctx context.Context, item lease, d *datapath
 		return err
 	}
 	return p.markPoolReady(entry)
+}
+
+func (p *Provider) refillTAP(shape tapShape, d *datapath) error {
+	entry, err := p.newPooledTAP(shape)
+	if err != nil {
+		return err
+	}
+	if err := p.preparePoolLink(entry, d); err != nil {
+		p.poolFailure(entry, err)
+		return err
+	}
+	return p.markPoolReady(entry)
+}
+
+// PoolStats reports idle TAPs across queue shapes. Refills exclude recycled leases.
+func (p *Provider) PoolStats() types.PoolStats {
+	p.taps.mu.Lock()
+	defer p.taps.mu.Unlock()
+	return p.taps.stats.Stats("tap", p.options.PoolSize*len(p.options.PoolQueues), p.idleCountLocked())
 }

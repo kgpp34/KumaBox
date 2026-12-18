@@ -151,6 +151,11 @@ clone, snapshot save and hibernate phases. Disk and network times can overlap.
 excluding a subsequent Delta merge. `native_cow_or_full` means the monitor
 chooses its write strategy. The API does not report reflink success.
 
+Run `kumabox pools` or `kumabox pools --json` to inspect idle inventory, eligible
+hits and misses, refill failures and successful refill latency in milliseconds.
+Counters reset at daemon restart. JSON hit rates are fractions between 0 and 1.
+TAP refill metrics count newly prepared background devices across queue shapes.
+
 ### Incremental memory capture
 
 Use `--incremental` with `snapshot save` or `hibernate` after private mmap

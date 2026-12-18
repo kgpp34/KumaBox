@@ -133,6 +133,9 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 磁盘和网络准备可能重叠。普通保存的 `pause_to_resume` 从确认暂停计到恢复流程结束，不包含随后的 Delta 合并。
 `native_cow_or_full` 表示由 VMM 选择写入方式，接口无法确认 reflink 是否命中。
 
+运行 `kumabox pools` 或 `kumabox pools --json` 查看空闲库存、命中和未命中次数、补充失败次数及成功补充耗时（毫秒）。
+计数随 daemon 重启清零，JSON 的命中率为 0 到 1。TAP 补充统计只计后台新建的设备，按所有队列规格汇总。
+
 ### 增量内存快照
 
 通过私有内存 mmap 恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时使用 `--incremental`。

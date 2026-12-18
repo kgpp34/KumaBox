@@ -10,6 +10,9 @@ import (
 )
 
 func registerOperations(mux *http.ServeMux, app *core.Application) {
+	rpc.Register(mux, "sandbox.pools", func(context.Context, *rpc.Session, struct{}) (any, error) {
+		return app.Sandboxes.Pools(), nil
+	})
 	rpc.Register(mux, "sandbox.create", func(ctx context.Context, session *rpc.Session, p types.CreateSandboxRequest) (any, error) {
 		service := app.Sandboxes.WithReporter(sandboxReporter{session})
 		return service.Create(ctx, p)

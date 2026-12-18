@@ -322,3 +322,10 @@ func (s *SnapshotService) Clone(ctx context.Context, ref, name string) (types.Sa
 func (s *SnapshotService) Restore(ctx context.Context, ref, snapshot string) (types.Sandbox, error) {
 	return s.RestoreWithOptions(ctx, ref, snapshot, types.RestoreOptions{})
 }
+
+// Pools reads daemon-local resource pool counters.
+func (s *SandboxService) Pools(ctx context.Context) ([]types.PoolStats, error) {
+	var rows []types.PoolStats
+	err := s.call(ctx, "pools", struct{}{}, &rows, rpc.Streams{})
+	return rows, err
+}

@@ -160,6 +160,7 @@ func newRootCommand() (*cobra.Command, error) {
 	root.AddCommand(doctorcmd.NewCommand(provideConfig))
 	root.AddCommand(newDaemonCommand(provideConfig))
 	root.AddCommand(newGCCommand(provideConfig))
+	root.AddCommand(newPoolsCommand(provideConfig))
 	root.AddCommand(imagecmd.NewCommand(provideConfig))
 	root.AddCommand(sandboxcmd.NewConsoleCommand(provideConfig))
 	root.AddCommand(sandboxcmd.NewBalloonCommand(provideConfig))

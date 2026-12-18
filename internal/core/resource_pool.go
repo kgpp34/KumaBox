@@ -11,6 +11,7 @@ import (
 	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/config"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
+	"github.com/kumabox/kumabox/internal/poolstats"
 	"github.com/kumabox/kumabox/internal/types"
 )
 
@@ -24,6 +25,7 @@ type preparedResource struct {
 }
 
 type resourcePool struct {
+	stats    poolstats.Counters
 	ready    chan preparedResource
 	refill   chan struct{}
 	cancel   context.CancelFunc
@@ -91,10 +93,12 @@ func (s *SandboxService) newPool(parent context.Context, kind string, size int, 
 			}
 			retry := 5 * time.Second
 			for ctx.Err() == nil {
+				start := time.Now()
 				item, err := s.lockFreshID(ctx)
 				if err == nil {
 					err = prepare(ctx, item.id)
 					if err == nil {
+						p.stats.Refilled(start)
 						p.ready <- item
 						break
 					}
@@ -103,6 +107,7 @@ func (s *SandboxService) newPool(parent context.Context, kind string, size int, 
 				if ctx.Err() != nil {
 					return
 				}
+				p.stats.Failures.Add(1)
 				slog.WarnContext(ctx, "sandbox resource pool refill failed", "pool", kind, "error", err)
 				select {
 				case <-ctx.Done():
@@ -123,9 +128,11 @@ func (p *resourcePool) take() (preparedResource, bool) {
 			if !ok {
 				return preparedResource{}, false
 			}
+			p.stats.Hits.Add(1)
 			p.refill <- struct{}{}
 			return item, true
 		default:
+			p.stats.Misses.Add(1)
 		}
 	}
 	return preparedResource{}, false
@@ -145,4 +152,22 @@ func (p *resourcePool) close() error {
 		}
 	})
 	return p.closeErr
+}
+
+func (p *resourcePool) report(name string) types.PoolStats {
+	if p == nil {
+		return types.PoolStats{Name: name}
+	}
+	return p.stats.Stats(name, cap(p.ready), len(p.ready))
+}
+
+// Pools collects current host inventory without touching the guest or disk.
+func (s *SandboxService) Pools() []types.PoolStats {
+	rows := []types.PoolStats{s.dependencies.diskPool.report("disk"), s.dependencies.scopePool.report("cgroup")}
+	for _, provider := range s.dependencies.networks.Providers() {
+		if p, ok := provider.(interface{ PoolStats() types.PoolStats }); ok {
+			rows = append(rows, p.PoolStats())
+		}
+	}
+	return rows
 }
