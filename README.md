@@ -199,6 +199,19 @@ With Delta, save resumes the guest before merging changes into a private copy.
 Hibernate waits for a durable snapshot before stopping. Without reflinks,
 making the private copy can increase latency and disk usage.
 
+### Batch cloning
+
+Use `--count` to clone a snapshot in one local RPC (`snapshot.clone-batch`).
+The following command creates `worker-1` through `worker-8`, at most four at a time.
+A batch supports 1–64 names. Parallelism defaults to 4 and is capped at 16.
+Each sandbox passes admission separately. Results follow the input order.
+If any item fails the CLI exits nonzero and keeps successful clones. Inspect
+failed names before retrying because an error can occur after launch.
+
+```bash
+sudo ./bin/kumabox clone golden --name worker --count 8 --parallelism 4 --wait-network --json
+```
+
 ## API and SDKs
 
 External HTTP APIs, E2B compatibility, and reverse proxying are owned by

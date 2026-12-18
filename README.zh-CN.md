@@ -175,6 +175,17 @@ sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
 使用 Delta 时，普通保存先恢复 VM 运行再合并，休眠会等快照持久化成功才停机。
 不支持 reflink 时合并需稀疏复制基线，可能增加耗时和磁盘占用。
 
+### 批量克隆
+
+使用 `--count` 通过一次本地 RPC（`snapshot.clone-batch`）批量克隆同一快照。
+下面的命令创建 `worker-1` 到 `worker-8`，同时最多创建 4 个。
+单批最多 64 个，并发数默认 4，最高 16。每个沙箱独立准入，结果按名称传入顺序返回。
+任一项失败时 CLI 返回非零退出码，保留成功的沙箱。部分错误发生在启动之后，重试前请先检查失败项的实际状态。
+
+```bash
+sudo ./bin/kumabox clone golden --name worker --count 8 --parallelism 4 --wait-network --json
+```
+
 ## API 与 SDK
 
 外部 HTTP API、E2B 兼容接口和反向代理由 [KumaBoxd](https://github.com/kgpp34/KumaBoxd) 提供。
