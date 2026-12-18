@@ -105,51 +105,69 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		ctx = timing.WithTrace(ctx)
 	}
 	defer func() { timings.log(ctx, snapshotReference, result.ID, returnErr != nil) }()
-	phaseStart := timings.started
+	returnErr = s.withClonePlan(ctx, snapshotReference, options, func(plan preparedClone) error {
+		var err error
+		result, err = s.clonePrepared(ctx, plan, options, &timings)
+		return err
+	})
+	return result, returnErr
+}
+
+// preparedClone is valid only while withClonePlan holds the snapshot read
+// lease (or owns the private staging directory).
+type preparedClone struct {
+	capture types.Snapshot
+	config  types.SandboxConfig
+	dir     string
+	backend vmm.Backend
+	cloner  vmm.Cloner
+}
+
+func (s *SnapshotService) withClonePlan(ctx context.Context, snapshotReference string, options CloneOptions, run func(preparedClone) error) (returnErr error) {
 	var capture types.Snapshot
 	var snapshotDir string
 	if options.SourceDirectory != "" {
 		if err := s.reporter.Status("staging snapshot directory"); err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		stage, err := os.MkdirTemp(s.paths.StagingDir(), "clone-*")
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		defer func() { returnErr = errors.Join(returnErr, os.RemoveAll(stage)) }()
 		capture, err = snapshot.StageDirectory(ctx, options.SourceDirectory, stage)
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		snapshotDir = stage
 	} else {
 		if err := s.reporter.Status("resolving snapshot"); err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		var err error
 		capture, err = s.snapshots.Resolve(ctx, snapshotReference)
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		lockPath, err := s.paths.Lock(capture.ID)
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		lock := filelock.New(lockPath)
 		acquired := timing.Begin(ctx, "snapshot_lock")
 		err = lock.RLock(ctx)
 		acquired()
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		defer func() { returnErr = errors.Join(returnErr, lock.Unlock(context.WithoutCancel(ctx))) }()
 		capture, err = s.snapshots.Resolve(ctx, capture.ID.String())
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 		snapshotDir, err = s.paths.Dir(capture.ID)
 		if err != nil {
-			return types.Sandbox{}, err
+			return err
 		}
 	}
 	config := capture.Config
@@ -162,7 +180,7 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	var err error
 	config.DataDisks, err = types.ResolveDataDisks(capture.Config.DataDisks, options.DataDisks)
 	if err != nil {
-		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
 	if options.NICs != nil {
 		config.NICs = *options.NICs
@@ -180,42 +198,52 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 		}
 	}
 	if err := config.Validate(); err != nil {
-		return types.Sandbox{}, err
+		return err
 	}
 	backend, err := s.runtimes.Backend(capture.VMM)
 	if err != nil {
-		return types.Sandbox{}, err
+		return err
 	}
 	fsOnly := capture.IsFilesystemOnly()
 	cloner, ok := backend.(vmm.Cloner)
 	if !fsOnly && !ok {
-		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support clone", capture.VMM))
+		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeHostIncompatible, fmt.Errorf("VMM backend %q does not support clone", capture.VMM))
 	}
 	snapshotCOW := filepath.Join(snapshotDir, "cow.raw")
 	if info, err := os.Lstat(snapshotCOW); err != nil {
-		return types.Sandbox{}, errdefs.New(errdefs.ClassUnavailable, errdefs.CodeArtifactUnavailable, err)
+		return errdefs.New(errdefs.ClassUnavailable, errdefs.CodeArtifactUnavailable, err)
 	} else if !info.Mode().IsRegular() || info.Size() != config.Storage {
-		return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, errors.New("snapshot COW size or file type is invalid"))
+		return errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, errors.New("snapshot COW size or file type is invalid"))
 	}
 	if err := validateCapturedDataDisks(snapshotDir, capture.Config.DataDisks); err != nil {
-		return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
+		return errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 	}
 	if !fsOnly {
 		if validator, ok := backend.(vmm.RestoreValidator); ok {
 			if err := validator.ValidateRestore(ctx, snapshotDir, options.MemoryMode); err != nil {
 				if ctx.Err() != nil {
-					return types.Sandbox{}, ctx.Err()
+					return ctx.Err()
 				}
 				if _, classified := errdefs.CodeOf(err); classified {
-					return types.Sandbox{}, err
+					return err
 				}
-				return types.Sandbox{}, errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
+				return errdefs.New(errdefs.ClassCorrupt, errdefs.CodeArtifactCorrupt, err)
 			}
 		}
 	}
 	if err := backend.Preflight(); err != nil {
-		return types.Sandbox{}, err
+		return err
 	}
+	return run(preparedClone{capture: capture, config: config, dir: snapshotDir, backend: backend, cloner: cloner})
+}
+
+func (s *SnapshotService) clonePrepared(ctx context.Context, plan preparedClone, options CloneOptions, timings *cloneTimings) (result types.Sandbox, returnErr error) {
+	phaseStart := timings.started
+	capture, snapshotDir, backend, cloner := plan.capture, plan.dir, plan.backend, plan.cloner
+	fsOnly := capture.IsFilesystemOnly()
+	snapshotCOW := filepath.Join(snapshotDir, "cow.raw")
+	config := plan.config
+	config.Name = options.Name
 	const cloneDiskHeadroom int64 = 16 << 20
 	admissionLease, err := s.lifecycle.admit(ctx, admission.Request{
 		Operation: "clone sandbox", MemoryBytes: cloneMemoryBudget(config), DiskBytes: cloneDiskHeadroom, NeedsRunningVM: true,

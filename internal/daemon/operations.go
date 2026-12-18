@@ -165,6 +165,9 @@ func registerOperations(mux *http.ServeMux, app *core.Application) {
 		service := app.Snapshots.WithReporter(snapshotReporter{session})
 		return service.ListPins(ctx, p.Reference)
 	})
+	rpc.Register(mux, "snapshot.clone-batch", func(ctx context.Context, session *rpc.Session, p rpc.Target[types.CloneBatchOptions]) (any, error) {
+		return app.Snapshots.WithReporter(snapshotReporter{session}).CloneBatch(ctx, p.Reference, p.Options)
+	})
 	rpc.Register(mux, "snapshot.clone", func(ctx context.Context, session *rpc.Session, p rpc.Target[types.CloneOptions]) (any, error) {
 		service := app.Snapshots.WithReporter(snapshotReporter{session})
 		p.Options.SkipReseed = false

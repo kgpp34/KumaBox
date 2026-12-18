@@ -273,6 +273,20 @@ func (s *SnapshotService) ListPins(ctx context.Context, ref string) ([]types.Sna
 	return result, err
 }
 
+// CloneBatch returns results in request order, including individual errors.
+func (s *SnapshotService) CloneBatch(ctx context.Context, ref string, b types.CloneBatchOptions) ([]types.CloneResult, error) {
+	if b.Options.SourceDirectory != "" {
+		absolute, err := filepath.Abs(b.Options.SourceDirectory)
+		if err != nil {
+			return nil, err
+		}
+		b.Options.SourceDirectory = absolute
+	}
+	var results []types.CloneResult
+	err := s.call(ctx, "clone-batch", rpc.Target[types.CloneBatchOptions]{Reference: ref, Options: b}, &results, rpc.Streams{})
+	return results, err
+}
+
 // CloneWithOptions submits the snapshot clone operation.
 func (s *SnapshotService) CloneWithOptions(ctx context.Context, ref string, options types.CloneOptions) (types.Sandbox, error) {
 	if options.SourceDirectory != "" {

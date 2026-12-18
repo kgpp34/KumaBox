@@ -224,3 +224,17 @@ func TestSnapshotPinRPCLifecycle(t *testing.T) {
 		t.Fatalf("RPC remaining pins = %+v, %v", remaining, err)
 	}
 }
+
+func TestCloneBatchRPCRejectsDuplicateNames(t *testing.T) {
+	cfg := nodeConfig(t)
+	runningNode(t, cfg)
+	service, err := client.OpenSnapshots(t.Context(), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	_, err = service.CloneBatch(t.Context(), "golden", types.CloneBatchOptions{Names: []string{"a", "a"}, Parallelism: 2})
+	if code, _ := errdefs.CodeOf(err); code != errdefs.CodeInvalidArgument {
+		t.Fatalf("unexpected RPC error: %v", err)
+	}
+}

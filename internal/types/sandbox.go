@@ -342,12 +342,15 @@ func (c SandboxConfig) effectiveNetworkBackend() NetworkBackend {
 	return c.NetworkBackend
 }
 
+// ValidSandboxName checks the same name syntax for single and batch reservations.
+func ValidSandboxName(name string) bool { return validSandboxName.MatchString(name) }
+
 // Validate enforces the resource and naming contract before any persistent change.
 func (c SandboxConfig) Validate() error {
 	if err := c.COWIOMode.Validate(); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
-	if !validSandboxName.MatchString(c.Name) {
+	if !ValidSandboxName(c.Name) {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, fmt.Errorf("sandbox name %q must match %s", c.Name, validSandboxName))
 	}
 	if c.CPUs == 0 || c.CPUs > MaxSandboxCPUs {

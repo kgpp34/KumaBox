@@ -136,3 +136,26 @@ type NodeInfo struct {
 	// LogRoot owns retained VMM and runtime output.
 	LogRoot string
 }
+
+const (
+	// MaxCloneBatch bounds response size and the number of pending clones.
+	MaxCloneBatch = 64
+	// MaxCloneParallelism bounds concurrent lifecycle operations per batch.
+	MaxCloneParallelism = 16
+)
+
+// CloneBatchOptions applies one clone policy to distinct sandbox names.
+type CloneBatchOptions struct {
+	Names       []string
+	Parallelism int
+	Options     CloneOptions
+}
+
+// CloneResult contains the identity if reserved, including on late failures.
+// Inspect a failed name before retrying, since it can already be running.
+type CloneResult struct {
+	Name  string    `json:"name"`
+	ID    SandboxID `json:"id,omitempty"`
+	Code  string    `json:"code,omitempty"`
+	Error string    `json:"error,omitempty"`
+}
