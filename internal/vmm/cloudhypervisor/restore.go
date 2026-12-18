@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/timing"
@@ -274,8 +275,11 @@ func (d *Driver) waitAPISocket(ctx context.Context, process vmm.Process, exited 
 	defer deadline.Stop()
 	ticker := time.NewTicker(probeInterval)
 	defer ticker.Stop()
-	for {
-		connection, err := net.DialTimeout("unix", process.APISocket, probeInterval)
+	var events <-chan fsnotify.Event
+	var watchErrors <-chan error
+	dialer := net.Dialer{Timeout: probeInterval}
+	for first := true; ; first = false {
+		connection, err := dialer.DialContext(ctx, "unix", process.APISocket)
 		if err == nil {
 			_ = connection.Close()
 			return nil
@@ -298,17 +302,44 @@ func (d *Driver) waitAPISocket(ctx context.Context, process vmm.Process, exited 
 				return errors.New("cloud-hypervisor restore process exited before its API socket became ready")
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case exitErr := <-exited:
-			if exitErr == nil {
-				return errors.New("cloud-hypervisor restore process exited with status 0 before its API socket became ready")
+		// Watch only after a missed fast path. Probe again after registration
+		// to cover bind racing Add. A bind can precede listen, so always
+		// confirm by dialing and retain the timer for dropped/early events.
+		if first {
+			if w, err := fsnotify.NewWatcher(); err == nil {
+				defer func() { _ = w.Close() }()
+				if w.Add(filepath.Dir(process.APISocket)) == nil {
+					events, watchErrors = w.Events, w.Errors
+					continue
+				}
 			}
-			return fmt.Errorf("cloud-hypervisor restore process exited before its API socket became ready: %w", exitErr)
-		case <-deadline.C:
-			return errors.New("timed out waiting for cloud-hypervisor restore API socket")
-		case <-ticker.C:
+		}
+	wait:
+		for {
+			select {
+			case event, ok := <-events:
+				if !ok {
+					events = nil
+				} else if event.Name == process.APISocket && event.Has(fsnotify.Create) {
+					break wait
+				}
+			case _, ok := <-watchErrors:
+				if !ok {
+					watchErrors = nil
+				}
+				break wait
+			case <-ctx.Done():
+				return ctx.Err()
+			case exitErr := <-exited:
+				if exitErr == nil {
+					return errors.New("cloud-hypervisor restore process exited with status 0 before its API socket became ready")
+				}
+				return fmt.Errorf("cloud-hypervisor restore process exited before its API socket became ready: %w", exitErr)
+			case <-deadline.C:
+				return errors.New("timed out waiting for cloud-hypervisor restore API socket")
+			case <-ticker.C:
+				break wait
+			}
 		}
 	}
 }

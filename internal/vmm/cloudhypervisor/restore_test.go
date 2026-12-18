@@ -238,3 +238,31 @@ func TestRestoreReusesSingleClientThroughVMInfo(t *testing.T) {
 		t.Fatalf("Unix socket accepts = %d, want 1 keep-alive connection", got)
 	}
 }
+
+func TestRestoreSocketWaitForListenerAndCancellation(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	d := &Driver{startupTimeout: time.Second}
+	process := vmm.Process{APISocket: filepath.Join(dir, "api")}
+	exit := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- d.waitAPISocket(t.Context(), process, exit) }()
+	time.Sleep(10 * time.Millisecond)
+	ln, err := net.Listen("unix", process.APISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	process.APISocket = filepath.Join(dir, "missing", "api")
+	if err := d.waitAPISocket(ctx, process, exit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+}
