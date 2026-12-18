@@ -33,6 +33,7 @@ func Collections() []metadata.Collection {
 
 // Store adapts shared metadata transactions to snapshot persistence.
 type Store struct {
+	cache *metadataCache
 	store metadata.Store
 	// accesses is optional; synchronous catalogs retain their original semantics.
 	accesses *accessBuffer
@@ -329,14 +330,18 @@ func (s *Store) Resolve(ctx context.Context, reference string) (types.Snapshot, 
 	}
 	var result types.Snapshot
 	err := s.view(ctx, func(reader metadata.Reader) error {
-		record, err := resolve(ctx, reader, reference)
+		id, err := resolveID(ctx, reader, reference)
 		if err != nil {
 			return err
 		}
-		if !record.Ready || record.Deleting {
+		raw, exists, err := reader.Get(ctx, CollectionSnapshots, id.String())
+		if err != nil {
+			return err
+		}
+		if !exists {
 			return notFound(reference)
 		}
-		result, err = decodeSnapshot(record)
+		result, err = s.cache.ready(id, raw)
 		if err != nil {
 			return err
 		}
@@ -462,27 +467,35 @@ func (s *Store) FinalizeDelete(ctx context.Context, id types.SnapshotID) error {
 }
 
 func resolve(ctx context.Context, reader metadata.Reader, reference string) (recordData, error) {
+	id, err := resolveID(ctx, reader, reference)
+	if err != nil {
+		return recordData{}, err
+	}
+	return load(ctx, reader, id)
+}
+
+func resolveID(ctx context.Context, reader metadata.Reader, reference string) (types.SnapshotID, error) {
 	if reference == "" {
-		return recordData{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("SNAPSHOT must not be empty"))
+		return "", errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("SNAPSHOT must not be empty"))
 	}
 	if raw, exists, err := reader.Get(ctx, CollectionNames, reference); err != nil {
-		return recordData{}, err
+		return "", err
 	} else if exists {
 		var name nameData
 		if err := json.Unmarshal(raw, &name); err != nil || name.ID == "" {
-			return recordData{}, corrupt(errors.New("invalid snapshot name binding"))
+			return "", corrupt(errors.New("invalid snapshot name binding"))
 		}
 		id, err := types.ParseSnapshotID(name.ID)
 		if err != nil {
-			return recordData{}, corrupt(err)
+			return "", corrupt(err)
 		}
-		return load(ctx, reader, id)
+		return id, nil
 	}
 	id, err := types.ParseSnapshotID(reference)
 	if err != nil {
-		return recordData{}, notFound(reference)
+		return "", notFound(reference)
 	}
-	return load(ctx, reader, id)
+	return id, nil
 }
 
 func load(ctx context.Context, reader metadata.Reader, id types.SnapshotID) (recordData, error) {

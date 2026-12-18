@@ -156,6 +156,9 @@ hits and misses, refill failures and successful refill latency in milliseconds.
 Counters reset at daemon restart. JSON hit rates are fractions between 0 and 1.
 TAP refill metrics count newly prepared background devices across queue shapes.
 
+Set `snapshots.metadata_cache_size` to cache up to 256 decoded snapshots
+(default 0). Every lookup still checks current catalog bytes and name bindings.
+
 ### Incremental memory capture
 
 Use `--incremental` with `snapshot save` or `hibernate` after private mmap

@@ -92,6 +92,7 @@ func OpenApplication(ctx context.Context, configuration config.Config, reporter 
 			return nil, errors.Join(err, lifecycle.Close())
 		}
 	}
+	snapshotStore.EnableMetadataCache(configuration.Snapshots.MetadataCacheSize)
 	state := &applicationState{
 		configuration: configuration, paths: paths,
 		sandboxPaths: lifecycle.dependencies.paths, sandboxes: lifecycle.dependencies.catalog,

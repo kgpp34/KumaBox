@@ -86,6 +86,8 @@ type Metadata struct {
 
 // Snapshots contains bounded write-behind policy for usage timestamps.
 type Snapshots struct {
+	// MetadataCacheSize bounds decoded ready snapshots retained by the daemon.
+	MetadataCacheSize int `mapstructure:"metadata_cache_size"`
 	// AccessFlushInterval controls periodic commits; zero selects synchronous Touch.
 	AccessFlushInterval time.Duration `mapstructure:"access_flush_interval"`
 	// AccessBufferSize bounds distinct dirty snapshot IDs, coalescing repeated uses.
@@ -322,6 +324,9 @@ func (c *Config) Validate() error {
 	if c.Metadata.BusyTimeout <= 0 || c.Metadata.RetryLimit <= 0 {
 		return errors.New("metadata timeouts must be positive")
 	}
+	if c.Snapshots.MetadataCacheSize < 0 || c.Snapshots.MetadataCacheSize > 256 {
+		return errors.New("snapshots.metadata_cache_size must be 0..256")
+	}
 	if c.Snapshots.AccessFlushInterval < 0 || c.Snapshots.AccessBufferSize <= 0 {
 		return errors.New("snapshot access interval must be nonnegative and buffer size positive")
 	}
@@ -441,6 +446,7 @@ func NewLoader() *Loader {
 		"images.layer_size": defaults.Images.LayerSize, "images.unpacked_size": defaults.Images.UnpackedSize,
 		"images.boot_size": defaults.Images.BootSize, "images.archive_size": defaults.Images.ArchiveSize,
 		"metadata.busy_timeout": defaults.Metadata.BusyTimeout, "metadata.retry_limit": defaults.Metadata.RetryLimit,
+		"snapshots.metadata_cache_size":   defaults.Snapshots.MetadataCacheSize,
 		"snapshots.access_flush_interval": defaults.Snapshots.AccessFlushInterval,
 		"snapshots.access_buffer_size":    defaults.Snapshots.AccessBufferSize,
 		"sandbox.disk_pool_size":          defaults.Sandbox.DiskPoolSize,

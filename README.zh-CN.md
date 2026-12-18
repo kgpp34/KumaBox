@@ -136,6 +136,9 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 运行 `kumabox pools` 或 `kumabox pools --json` 查看空闲库存、命中和未命中次数、补充失败次数及成功补充耗时（毫秒）。
 计数随 daemon 重启清零，JSON 的命中率为 0 到 1。TAP 补充统计只计后台新建的设备，按所有队列规格汇总。
 
+用 `snapshots.metadata_cache_size` 缓存解析后的快照元数据（默认 0，最多 256 条）。
+每次查询仍从数据库检查当前记录和名称绑定。
+
 ### 增量内存快照
 
 通过私有内存 mmap 恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时使用 `--incremental`。
