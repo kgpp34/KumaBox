@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/kumabox/kumabox/internal/types"
 )
@@ -50,15 +51,25 @@ func run(ctx context.Context, connection io.ReadWriteCloser, command types.Comma
 	if stdin == nil {
 		// Read responses concurrently: a validation/start failure can arrive
 		// before the guest begins reading stdin, even on an unbuffered transport.
-		inputDone := make(chan struct{})
+		inputDone := make(chan error, 1)
 		go func() {
-			defer close(inputDone)
-			_ = encoder.Encode(Message{Type: MessageStdinClose})
+			inputDone <- encoder.Encode(Message{Type: MessageStdinClose})
 		}()
 		defer func() {
-			if reuse == nil || !*reuse {
-				_ = connection.Close()
+			if reuse != nil && *reuse {
+				// Keep cancellation armed through the final write. An early
+				// exit from a faulty peer must not strand the sender or allow
+				// a partially written input frame into the next session.
+				select {
+				case err := <-inputDone:
+					*reuse = err == nil && ctx.Err() == nil && stopClose()
+					return
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
+				*reuse = false
 			}
+			_ = connection.Close()
 			<-inputDone
 		}()
 	} else {
@@ -98,7 +109,7 @@ func run(ctx context.Context, connection io.ReadWriteCloser, command types.Comma
 				return 0, inputErr
 			}
 			if reuse != nil && message.Reuse && ctx.Err() == nil {
-				*reuse = stopClose()
+				*reuse = true
 			}
 			return message.ExitCode, nil
 		case MessageError:

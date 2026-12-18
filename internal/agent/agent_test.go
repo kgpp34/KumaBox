@@ -321,3 +321,31 @@ func TestReusableExecSequentialAndLegacy(t *testing.T) {
 		t.Fatalf("legacy: %d %t %v", code, keep, err)
 	}
 }
+
+func TestEarlyExitCannotStrandReusableInput(t *testing.T) {
+	host, guest := net.Pipe()
+	defer func() { _ = host.Close(); _ = guest.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() {
+		_, keep, _ := RunReusable(ctx, host, types.Command{Args: []string{"true"}}, nil, nil)
+		done <- keep
+	}()
+	if _, err := NewDecoder(guest).Decode(); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewEncoder(guest).Encode(Message{Type: MessageExit, Reuse: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Leave stdin_close blocked and cancel the request.
+	cancel()
+	select {
+	case keep := <-done:
+		if keep {
+			t.Fatal("returned a stalled connection to the pool")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("input writer stranded")
+	}
+}
