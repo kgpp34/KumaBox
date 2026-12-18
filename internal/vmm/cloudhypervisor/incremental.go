@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"github.com/kumabox/kumabox/internal/storage"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
 
@@ -64,6 +65,7 @@ func regularSnapshotFile(path string) error {
 }
 
 func (d *Driver) mergeCapture(ctx context.Context, plan vmm.SnapshotPlan) error {
+	defer timing.Begin(ctx, "merge_delta")()
 	base, err := d.incrementalBase(plan.Process)
 	if err != nil {
 		return err

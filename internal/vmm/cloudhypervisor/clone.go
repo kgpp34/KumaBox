@@ -13,6 +13,7 @@ import (
 
 	"github.com/kumabox/kumabox/internal/network"
 	"github.com/kumabox/kumabox/internal/storage"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -44,7 +45,10 @@ func (d *Driver) Clone(ctx context.Context, plan vmm.ClonePlan) (vmm.Process, er
 	if err := os.Mkdir(privateDir, 0o700); err != nil {
 		return vmm.Process{}, fmt.Errorf("prepare private clone state: %w", err)
 	}
-	if err := copyNativeState(plan.SnapshotDir, privateDir); err != nil {
+	staged := timing.Begin(ctx, "stage_native")
+	err = copyNativeState(plan.SnapshotDir, privateDir)
+	staged()
+	if err != nil {
 		return vmm.Process{}, err
 	}
 	apiSocket, err := d.paths.APISocket(plan.SandboxID)

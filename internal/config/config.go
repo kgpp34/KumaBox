@@ -23,6 +23,8 @@ const environmentPrefix = "KUMABOX"
 
 // Config is the validated application configuration shared by one command.
 type Config struct {
+	// Timings emits detailed per-operation latency logs in the daemon.
+	Timings bool `mapstructure:"timings"`
 	// Client selects the local node endpoint; host policy is owned by the daemon.
 	Client Client `mapstructure:"client"`
 
@@ -432,6 +434,7 @@ func NewLoader() *Loader {
 	resolver.AutomaticEnv()
 	defaults := Default()
 	for key, value := range map[string]any{
+		"timings":       defaults.Timings,
 		"client.socket": "",
 		"paths.data":    defaults.Paths.Data, "paths.run": defaults.Paths.Run, "paths.log": defaults.Paths.Log,
 		"images.erofs_binary": defaults.Images.EROFSBinary, "images.parallelism": defaults.Images.Parallelism,

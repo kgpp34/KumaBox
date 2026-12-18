@@ -10,6 +10,7 @@ import (
 	"github.com/kumabox/kumabox/internal/disk"
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/network"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 )
 
@@ -33,6 +34,7 @@ type cloneDiskOrigin struct {
 }
 
 func (o cloneDiskOrigin) cloneDisks(ctx context.Context, id types.SandboxID, config types.SandboxConfig, cloner disk.Cloner, data disk.DataStore) error {
+	defer timing.Begin(ctx, "clone_disks")()
 	if err := cloner.Clone(ctx, id, config.Storage, o.cowPath); err != nil {
 		return err
 	}
@@ -201,7 +203,9 @@ func (s *SandboxService) create(ctx context.Context, request CreateSandboxReques
 		copyDone = make(chan error, 1)
 		go func() { copyDone <- origin.cloneDisks(copyCtx, id, request.Config, cloner, dataStore) }()
 	}
+	finishNetwork := timing.Begin(ctx, "network")
 	phase, networkErr := s.prepareNetwork(ctx, request, networkProvider, &record)
+	finishNetwork()
 	var diskErr error
 	if parallel {
 		if networkErr != nil {

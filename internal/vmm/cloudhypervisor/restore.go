@@ -16,6 +16,7 @@ import (
 
 	"github.com/kumabox/kumabox/internal/cgroup"
 	"github.com/kumabox/kumabox/internal/errdefs"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -117,9 +118,11 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	if err := d.paths.WriteCmdline(plan.SandboxID, diagnosticCommand(d.binary, args)); err != nil {
 		return vmm.Process{}, err
 	}
+	placed := timing.Begin(ctx, "cgroup")
 	scope, err := d.scopes.PrepareRestore(ctx, plan.SandboxID, cgroup.Limits{
 		CPUs: plan.CPUs, CPUPolicy: plan.CPUPolicy, IOPolicy: plan.IOPolicy, Memory: plan.Memory,
 	})
+	placed()
 	if err != nil {
 		return vmm.Process{}, err
 	}
@@ -165,7 +168,10 @@ func (d *Driver) restore(ctx context.Context, plan vmm.RestorePlan, beforeResume
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
-	if err := d.waitAPISocket(ctx, result, exited); err != nil {
+	socketReady := timing.Begin(ctx, "api_wait")
+	err = d.waitAPISocket(ctx, result, exited)
+	socketReady()
+	if err != nil {
 		return result, err
 	}
 	client, closeClient, err := unixAPIClient(apiSocket)
@@ -208,7 +214,10 @@ func (d *Driver) loadAndResumeWithClient(ctx context.Context, plan vmm.RestorePl
 	if err != nil {
 		return err
 	}
-	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.restore", payload, snapshotTimeout); err != nil {
+	restored := timing.Begin(ctx, "vm.restore")
+	err = d.snapshotActionWithClient(ctx, apiSocket, client, "vm.restore", payload, snapshotTimeout)
+	restored()
+	if err != nil {
 		return fmt.Errorf("restore cloud-hypervisor state: %w", err)
 	}
 	if beforeResume != nil {
@@ -221,7 +230,10 @@ func (d *Driver) loadAndResumeWithClient(ctx context.Context, plan vmm.RestorePl
 	}); err != nil {
 		return fmt.Errorf("apply restored CPU and I/O limits: %w", err)
 	}
-	if err := d.snapshotActionWithClient(ctx, apiSocket, client, "vm.resume", nil, d.startupTimeout); err != nil {
+	resumed := timing.Begin(ctx, "vm.resume")
+	err = d.snapshotActionWithClient(ctx, apiSocket, client, "vm.resume", nil, d.startupTimeout)
+	resumed()
+	if err != nil {
 		return fmt.Errorf("resume restored cloud-hypervisor: %w", err)
 	}
 	return nil

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kumabox/kumabox/internal/errdefs"
 	"github.com/kumabox/kumabox/internal/storage"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -41,10 +42,12 @@ func (d *Driver) Snapshot(ctx context.Context, plan vmm.SnapshotPlan) (returnErr
 	if err := d.pauseForCapture(ctx, plan); err != nil {
 		return err
 	}
+	resumed := timing.Begin(ctx, "pause_to_resume")
 	// The dump and writable disks are stable once capturePaused returns.
 	// Resume before merging private pages, especially on non-reflink storage.
 	defer func() {
 		returnErr = errors.Join(returnErr, d.finishCapture(ctx, plan.Process))
+		resumed()
 		if returnErr == nil && plan.Incremental && d.snapshotDelta {
 			returnErr = d.mergeCapture(ctx, plan)
 		}
@@ -64,6 +67,7 @@ func (d *Driver) Hibernate(ctx context.Context, plan vmm.SnapshotPlan, persist f
 	if err := d.pauseForCapture(ctx, plan); err != nil {
 		return err
 	}
+	defer timing.Begin(ctx, "pause_to_stop_or_resume")()
 	shouldResume := true
 	defer func() {
 		if !shouldResume {
@@ -118,6 +122,7 @@ func (d *Driver) checkIncremental(ctx context.Context, process vmm.Process) erro
 }
 
 func (d *Driver) pauseForCapture(ctx context.Context, plan vmm.SnapshotPlan) error {
+	defer timing.Begin(ctx, "preflight_and_pause")()
 	if err := plan.Validate(); err != nil {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
@@ -206,9 +211,14 @@ func refuseExternalDevices(info vmInfo) error {
 func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error {
 	if !plan.FilesystemOnly {
 		request := map[string]string{"destination_url": "file://" + plan.Destination}
+		path := "standard"
 		if plan.Incremental && d.snapshotDelta {
 			request["mode"] = "Delta"
+			path = "delta"
+		} else if plan.Incremental {
+			path = "native_cow_or_full"
 		}
+		timing.Label(ctx, "capture_path", path)
 		payload, err := json.Marshal(request)
 		if err != nil {
 			return err
@@ -234,11 +244,13 @@ func (d *Driver) capturePaused(ctx context.Context, plan vmm.SnapshotPlan) error
 			}
 		}
 	}
+	copied := timing.Begin(ctx, "capture_disks")
 	for _, file := range plan.WritableFiles {
 		if err := storage.CloneFile(file.Destination, file.Source); err != nil {
 			return fmt.Errorf("capture writable disk: %w", err)
 		}
 	}
+	copied()
 	if !plan.FilesystemOnly {
 		if err := d.sealCaptureDirOwnership(plan.Destination); err != nil {
 			return fmt.Errorf("seal snapshot directory ownership: %w", err)
@@ -265,6 +277,7 @@ func (d *Driver) snapshotActionWithClient(ctx context.Context, socket string, cl
 // captureAction honors cancellation while queued, then waits for the submitted
 // operation before releasing the API gate or recovering the paused guest.
 func (d *Driver) captureAction(ctx context.Context, socket, endpoint string, payload []byte, timeout time.Duration) error {
+	defer timing.Begin(ctx, endpoint)()
 	waitingCtx, cancelWait := context.WithTimeout(ctx, timeout)
 	defer cancelWait()
 	release, err := d.acquireAPI(waitingCtx, socket)

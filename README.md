@@ -145,6 +145,12 @@ With an explicit CPU list or `auto`, KumaBox distributes writable virtio-blk
 queues across the effective CPUs for multi-queue disks. Restore and clone
 recompute queue affinity on the destination host.
 
+Set `timings: true` in the daemon config (or `KUMABOX_TIMINGS=true`) to log
+clone, snapshot save and hibernate phases. Disk and network times can overlap.
+`pause_to_resume` measures from pause confirmation through resume recovery,
+excluding a subsequent Delta merge. `native_cow_or_full` means the monitor
+chooses its write strategy. The API does not report reflink success.
+
 ### Incremental memory capture
 
 Use `--incremental` with `snapshot save` or `hibernate` after private mmap

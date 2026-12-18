@@ -129,6 +129,10 @@ NUMA 节点。CPU 可以共享，内存分配策略保持不变。
 使用显式 CPU 列表或 `auto` 时，KumaBox 将多队列可写盘的 virtio-blk 队列轮流绑定
 到实际可用的 CPU。恢复和克隆时会按目标宿主机重新绑定。
 
+在 daemon 配置中设置 `timings: true` 或环境变量 `KUMABOX_TIMINGS=true`，记录克隆、快照保存和休眠的分阶段耗时。
+磁盘和网络准备可能重叠。普通保存的 `pause_to_resume` 从确认暂停计到恢复流程结束，不包含随后的 Delta 合并。
+`native_cow_or_full` 表示由 VMM 选择写入方式，接口无法确认 reflink 是否命中。
+
 ### 增量内存快照
 
 通过私有内存 mmap 恢复的沙箱，可在 `snapshot save` 或 `hibernate` 时使用 `--incremental`。

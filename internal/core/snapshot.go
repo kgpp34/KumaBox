@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
 	"github.com/kumabox/kumabox/internal/snapshot"
 	"github.com/kumabox/kumabox/internal/storage"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -99,6 +101,13 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 	if hibernate {
 		operation = "hibernate sandbox"
 	}
+	if s.configuration.Timings {
+		started := time.Now()
+		ctx = timing.WithTrace(ctx)
+		defer func() {
+			slog.InfoContext(ctx, "snapshot timings", "operation", operation, "sandbox", request.SandboxReference, "snapshot_id", result.ID.String(), "failed", returnErr != nil, "incremental", request.Incremental, "filesystem_only", request.FilesystemOnly, "total", time.Since(started), timing.Phases(ctx))
+		}()
+	}
 	if err := s.reporter.Status("resolving sandbox"); err != nil {
 		return types.Snapshot{}, err
 	}
@@ -114,7 +123,10 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 		return types.Snapshot{}, err
 	}
 	lock := filelock.New(lockPath)
-	if err := lock.Lock(ctx); err != nil {
+	acquired := timing.Begin(ctx, "sandbox_lock")
+	err = lock.Lock(ctx)
+	acquired()
+	if err != nil {
 		return types.Snapshot{}, errdefs.WithContext(err, errdefs.ContextInfo{
 			Operation: operation,
 			Entity:    request.SandboxReference,
@@ -289,7 +301,10 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 		if err := s.reporter.Status("publishing snapshot artifacts"); err != nil {
 			return err
 		}
-		if err := s.paths.Publish(id); err != nil {
+		publishedFiles := timing.Begin(ctx, "publish")
+		publishErr := s.paths.Publish(id)
+		publishedFiles()
+		if err := publishErr; err != nil {
 			final, pathErr := s.paths.Dir(id)
 			if pathErr == nil {
 				_, statErr := os.Stat(final)
@@ -323,7 +338,9 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 				Committed: true,
 			})
 		}
+		committed := timing.Begin(ctx, "metadata_commit")
 		result, err = s.snapshots.Commit(ctx, id, size, s.now().UTC())
+		committed()
 		if err != nil {
 			result = types.Snapshot{}
 			return err
@@ -387,6 +404,7 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 			})
 		}
 	case stoppedFilesystemOnly:
+		copied := timing.Begin(ctx, "capture_disks")
 		for _, file := range plan.WritableFiles {
 			if err := storage.CloneFile(file.Destination, file.Source); err != nil {
 				return types.Snapshot{}, errdefs.WithContext(err, errdefs.ContextInfo{
@@ -397,6 +415,7 @@ func (s *SnapshotService) capture(ctx context.Context, request SaveSnapshotReque
 				})
 			}
 		}
+		copied()
 		if err := persist(); err != nil {
 			return result, err
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/kumabox/kumabox/internal/images/source"
 	filelock "github.com/kumabox/kumabox/internal/lock/flock"
 	"github.com/kumabox/kumabox/internal/snapshot"
+	"github.com/kumabox/kumabox/internal/timing"
 	"github.com/kumabox/kumabox/internal/types"
 	"github.com/kumabox/kumabox/internal/vmm"
 )
@@ -26,6 +27,7 @@ import (
 const slowCloneWarn = 500 * time.Millisecond
 
 type cloneTimings struct {
+	detailed    bool
 	started     time.Time
 	resolve     time.Duration
 	create      time.Duration
@@ -40,7 +42,7 @@ type cloneTimings struct {
 func (t cloneTimings) log(ctx context.Context, snapshotRef string, sandboxID types.SandboxID, failed bool) {
 	total := time.Since(t.started)
 	slow := total > slowCloneWarn
-	if !slow && !slog.Default().Enabled(ctx, slog.LevelDebug) {
+	if !slow && !t.detailed && !slog.Default().Enabled(ctx, slog.LevelDebug) {
 		return
 	}
 	attrs := []any{
@@ -56,6 +58,13 @@ func (t cloneTimings) log(ctx context.Context, snapshotRef string, sandboxID typ
 		"guest_init", t.guestInit,
 		"mark_running", t.markRunning,
 		"touch", t.touch,
+	}
+	if t.detailed {
+		attrs = append(attrs, timing.Phases(ctx))
+		if !slow {
+			slog.InfoContext(ctx, "sandbox clone timings", attrs...)
+			return
+		}
 	}
 	if slow {
 		slog.WarnContext(ctx, "slow sandbox clone", attrs...)
@@ -91,7 +100,10 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 	if err := options.MemoryMode.Validate(); err != nil {
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
-	timings := cloneTimings{started: time.Now()}
+	timings := cloneTimings{started: time.Now(), detailed: s.configuration.Timings}
+	if timings.detailed {
+		ctx = timing.WithTrace(ctx)
+	}
 	defer func() { timings.log(ctx, snapshotReference, result.ID, returnErr != nil) }()
 	phaseStart := timings.started
 	var capture types.Snapshot
@@ -124,7 +136,10 @@ func (s *SnapshotService) CloneWithOptions(ctx context.Context, snapshotReferenc
 			return types.Sandbox{}, err
 		}
 		lock := filelock.New(lockPath)
-		if err := lock.RLock(ctx); err != nil {
+		acquired := timing.Begin(ctx, "snapshot_lock")
+		err = lock.RLock(ctx)
+		acquired()
+		if err != nil {
 			return types.Sandbox{}, err
 		}
 		defer func() { returnErr = errors.Join(returnErr, lock.Unlock(context.WithoutCancel(ctx))) }()
