@@ -161,7 +161,7 @@ func (c *Store) Reserve(ctx context.Context, imageReference string, expected typ
 	if record.State != types.SandboxStateCreating || record.Generation != 1 || record.ImageDigest != expected {
 		return errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, errors.New("reservation must be generation-one Creating state for the expected image"))
 	}
-	err := c.store.Update(ctx, func(writer metadata.Writer) error {
+	err := c.updateGrouped(ctx, func(writer metadata.Writer) error {
 		image, err := c.images.Resolve(ctx, writer, imageReference)
 		if err != nil {
 			return err
@@ -203,7 +203,7 @@ func (c *Store) MarkCreated(ctx context.Context, id types.SandboxID, expected ui
 		return types.Sandbox{}, errdefs.New(errdefs.ClassInvalid, errdefs.CodeInvalidArgument, err)
 	}
 	var result types.Sandbox
-	err := c.store.Update(ctx, func(writer metadata.Writer) error {
+	err := c.updateGrouped(ctx, func(writer metadata.Writer) error {
 		record, err := load(ctx, writer, id)
 		if err != nil {
 			return err
@@ -258,7 +258,7 @@ func (c *Store) MarkError(ctx context.Context, id types.SandboxID, expected uint
 // created. Retrying an unchanged Starting generation resumes that operation.
 func (c *Store) BeginStart(ctx context.Context, id types.SandboxID, expected uint64, updated time.Time) (types.Sandbox, error) {
 	var result types.Sandbox
-	err := c.store.Update(ctx, func(writer metadata.Writer) error {
+	err := c.updateGrouped(ctx, func(writer metadata.Writer) error {
 		record, err := load(ctx, writer, id)
 		if err != nil {
 			return err
@@ -568,7 +568,7 @@ func (c *Store) FinalizeDelete(ctx context.Context, id types.SandboxID, expected
 // transition applies one generation-fenced state change and returns the committed record.
 func (c *Store) transition(ctx context.Context, id types.SandboxID, expected uint64, from, to types.SandboxState, failure *types.SandboxFailure, updated time.Time) (types.Sandbox, error) {
 	var result types.Sandbox
-	err := c.store.Update(ctx, func(writer metadata.Writer) error {
+	err := c.updateGrouped(ctx, func(writer metadata.Writer) error {
 		record, err := load(ctx, writer, id)
 		if err != nil {
 			return err
@@ -823,4 +823,15 @@ func corrupt(entity string, cause error) error {
 		Phase:     "decode",
 		Action:    "restore metadata from a trusted backup",
 	})
+}
+
+// Only short lifecycle transactions can share a durable commit. Catalog
+// callbacks run once and never publish results before the commit succeeds.
+func (c *Store) updateGrouped(ctx context.Context, fn func(metadata.Writer) error) error {
+	if g, ok := c.store.(interface {
+		UpdateGrouped(context.Context, func(metadata.Writer) error) error
+	}); ok {
+		return g.UpdateGrouped(ctx, fn)
+	}
+	return c.store.Update(ctx, fn)
 }

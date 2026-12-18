@@ -543,3 +543,114 @@ func TestStoreRelaxedWriterAndPragmas(t *testing.T) {
 		t.Fatalf("View: %v", err)
 	}
 }
+
+func TestGroupedUpdateSavepointIsolation(t *testing.T) {
+	const records metadata.Collection = "records"
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "meta.db"), []metadata.Collection{records}, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	// Hold the only FULL writer so all four requests join one group.
+	conn, err := s.writer.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	canceled, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rejected := errors.New("reject")
+	var results [4]chan error
+	var first metadata.Writer
+	for i := range results {
+		results[i] = make(chan error, 1)
+		ctx := t.Context()
+		if i == 2 {
+			ctx = canceled
+		}
+		go func() {
+			results[i] <- s.UpdateGrouped(ctx, func(w metadata.Writer) error {
+				if i == 0 {
+					first = w
+				} else if w != first {
+					return errors.New("separate transaction")
+				}
+				if i == 3 {
+					if _, ok, err := w.Get(ctx, records, "1"); err != nil || ok {
+						return errors.New("rollback failed")
+					}
+				}
+				if err := w.Put(ctx, records, fmt.Sprint(i), []byte("ok")); err != nil {
+					return err
+				}
+				if i == 1 {
+					return rejected
+				}
+				if i == 2 {
+					cancel()
+				}
+				return nil
+			})
+		}()
+		deadline := time.Now().Add(time.Second)
+		for {
+			s.group.mu.Lock()
+			n := len(s.group.pending)
+			s.group.mu.Unlock()
+			if n == i+1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("writer did not enqueue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []error{nil, rejected, context.Canceled, nil} {
+		if got := <-results[i]; !errors.Is(got, want) {
+			t.Fatalf("%d: %v", i, got)
+		}
+	}
+	if err := s.View(t.Context(), func(r metadata.Reader) error {
+		for i := range results {
+			_, ok, err := r.Get(t.Context(), records, fmt.Sprint(i))
+			if err != nil || ok != (i == 0 || i == 3) {
+				return fmt.Errorf("row %d: %v %v", i, ok, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkConcurrentDurableWrites(b *testing.B) {
+	const records metadata.Collection = "records"
+	for _, grouped := range []bool{false, true} {
+		b.Run(fmt.Sprintf("grouped=%t", grouped), func(b *testing.B) {
+			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "meta.db"), []metadata.Collection{records}, DefaultOptions())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			update := s.Update
+			if grouped {
+				update = s.UpdateGrouped
+			}
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				ctx := b.Context()
+				key := fmt.Sprintf("%p", pb)
+				for pb.Next() {
+					if err := update(ctx, func(w metadata.Writer) error { return w.Put(ctx, records, key, []byte("value")) }); err != nil {
+						b.Error(err)
+						return
+					}
+				}
+			})
+		})
+	}
+}

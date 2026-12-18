@@ -61,6 +61,7 @@ func DefaultOptions() Options {
 
 // Store is the SQLite implementation of metadata.Store.
 type Store struct {
+	group writeGroup
 	// readers permits concurrent read snapshots against the WAL database.
 	readers *sql.DB
 	// writer has one connection with synchronous=FULL for durable state transitions.
