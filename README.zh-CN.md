@@ -10,8 +10,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
 </p>
 
-KumaBox 基于 KVM 和 Cloud Hypervisor，在独立的 microVM 中运行 Agent 工作负载。
-它通过 CLI 和 HTTP API 管理单机上的镜像、沙箱生命周期、guest 操作、网络、存储和快照。
+**让每个 AI Agent 都有一台可以随时分叉的 Linux 虚拟机。** KumaBox 基于 KVM 和 Cloud Hypervisor，
+可以把已准备好的开发环境连同进程和内存一起保存，从同一个起点克隆出多台独立的 microVM，并行验证不同方案。
+
+[阅读项目介绍](INTRO.zh-CN.md) · [查看单机实测](#性能基准) · [快速上手](#开始使用)
 
 ## 核心能力
 
@@ -77,7 +79,7 @@ checkpoint；宿主机故障可能丢失近期已应答的变更。
 ## 架构
 
 CLI 通过本地 Unix socket 将操作提交给常驻的 `kumabox daemon`。常驻进程持有元数据存储，
-协调资源操作并监督 VMM 进程；`kumabox serve` 提供带认证的 HTTP API。
+协调资源操作并监督 VMM 进程。
 元数据保存在本机 SQLite 中。
 
 每个沙箱拥有独立的 guest 内核和 VMM 进程。只读 EROFS 镜像层可以共享，每个沙箱使用私有的
@@ -171,8 +173,8 @@ sudo ./bin/kumabox snapshot save worker --name checkpoint --incremental
 
 ## API 与 SDK
 
-[Python 和 TypeScript SDK](sdk/README.md) 使用版本化 HTTP API。
-[E2B 适配器](internal/api/e2b/README.md) 为实验性能力，仅实现部分协议。
+外部 HTTP API、E2B 兼容接口和反向代理由 [KumaBoxd](https://github.com/kgpp34/KumaBoxd) 提供。
+KumaBox daemon 使用本地 Unix socket RPC。仓库保留了 [Python 和 TypeScript 客户端参考实现](sdk/README.md)。
 
 ## 许可证
 
