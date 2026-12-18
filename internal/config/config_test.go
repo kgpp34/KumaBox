@@ -280,3 +280,17 @@ func TestGoldenPoolConfiguration(t *testing.T) {
 		t.Fatalf("performance policy did not load: %v %+v", err, got.Snapshots)
 	}
 }
+
+func TestPoolRefillWorkers(t *testing.T) {
+	t.Setenv("KUMABOX_POOL_REFILL_WORKERS", "3")
+	c, err := NewLoader().Load("")
+	if err != nil || c.PoolRefillWorkers != 3 || Default().PoolRefillWorkers != 1 {
+		t.Fatalf("workers=%d, err=%v", c.PoolRefillWorkers, err)
+	}
+	for _, n := range []int{0, 17} {
+		c.PoolRefillWorkers = n
+		if c.Validate() == nil {
+			t.Fatalf("accepted %d", n)
+		}
+	}
+}

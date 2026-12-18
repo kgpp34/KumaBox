@@ -17,7 +17,7 @@ func TestResourcePoolExclusiveHandoffAndShutdown(t *testing.T) {
 	s.dependencies.newID = types.NewSandboxID
 	prepared := make(chan types.SandboxID, 4)
 	removed := make(map[types.SandboxID]bool)
-	p := s.newPool(t.Context(), "test", 2, func(_ context.Context, id types.SandboxID) error {
+	p := s.newPool(t.Context(), "test", 2, 1, func(_ context.Context, id types.SandboxID) error {
 		prepared <- id
 		return nil
 	}, func(_ context.Context, id types.SandboxID) error {
@@ -74,7 +74,7 @@ func TestResourcePoolDoesNotBlockOnEmpty(t *testing.T) {
 	s, _ := newTestSandboxService(t, nil)
 	s.dependencies.newID = types.NewSandboxID
 	started := make(chan struct{})
-	p := s.newPool(t.Context(), "test", 1, func(ctx context.Context, _ types.SandboxID) error {
+	p := s.newPool(t.Context(), "test", 1, 1, func(ctx context.Context, _ types.SandboxID) error {
 		close(started)
 		<-ctx.Done()
 		return ctx.Err()
@@ -142,5 +142,41 @@ func TestFailedCloneReleasesUnusedScope(t *testing.T) {
 	}}, cloneDiskOrigin{cowPath: "/snap/cow.raw", dataDirectory: "/snap"})
 	if !errors.Is(err, failure) || removed != item.id {
 		t.Fatalf("err=%v removed=%s want=%s", err, removed, item.id)
+	}
+}
+
+func TestPoolParallelRefillAndDrain(t *testing.T) {
+	s, _ := newTestSandboxService(t, nil)
+	s.dependencies.newID = types.NewSandboxID
+	started := make(chan types.SandboxID, 4)
+	release := make(chan struct{})
+	removed := make(map[types.SandboxID]bool)
+	p := s.newPool(t.Context(), "test", 4, 2, func(ctx context.Context, id types.SandboxID) error {
+		started <- id
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	}, func(_ context.Context, id types.SandboxID) error { removed[id] = true; return nil })
+	defer func() { _ = p.close() }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("workers did not overlap")
+		}
+	}
+	if _, ok := p.take(); ok {
+		t.Fatal("published before prepare returned")
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(p.ready) != 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if err := p.close(); err != nil || len(removed) != 4 || p.report("test").Refills != 4 {
+		t.Fatalf("drain: %v, removed %v", err, removed)
 	}
 }

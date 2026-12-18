@@ -29,7 +29,7 @@ type resourcePool struct {
 	ready    chan preparedResource
 	refill   chan struct{}
 	cancel   context.CancelFunc
-	done     chan struct{}
+	workers  sync.WaitGroup
 	remove   func(context.Context, types.SandboxID) error
 	once     sync.Once
 	closeErr error
@@ -41,10 +41,10 @@ func (s *SandboxService) startResourcePools(ctx context.Context, c config.Config
 		if err != nil {
 			return err
 		}
-		s.dependencies.scopePool = s.newPool(ctx, "scope", c.VMM.CgroupPoolSize, scopes.Precreate, scopes.Remove)
+		s.dependencies.scopePool = s.newPool(ctx, "scope", c.VMM.CgroupPoolSize, c.PoolRefillWorkers, scopes.Precreate, scopes.Remove)
 	}
 	if c.Sandbox.DiskPoolSize > 0 {
-		s.dependencies.diskPool = s.newPool(ctx, "disk", c.Sandbox.DiskPoolSize, func(ctx context.Context, id types.SandboxID) error {
+		s.dependencies.diskPool = s.newPool(ctx, "disk", c.Sandbox.DiskPoolSize, c.PoolRefillWorkers, func(ctx context.Context, id types.SandboxID) error {
 			lease, err := s.admit(ctx, admission.Request{Operation: "preformat sandbox disk", DiskBytes: 64 << 20})
 			if err != nil {
 				return err
@@ -77,47 +77,51 @@ func (s *SandboxService) lockFreshID(ctx context.Context) (preparedResource, err
 
 // Each claimed entry releases exactly one refill token. A miss never queues a
 // request behind the worker or expands the configured inventory.
-func (s *SandboxService) newPool(parent context.Context, kind string, size int, prepare, remove func(context.Context, types.SandboxID) error) *resourcePool {
+func (s *SandboxService) newPool(parent context.Context, kind string, size, workers int, prepare, remove func(context.Context, types.SandboxID) error) *resourcePool {
 	ctx, cancel := context.WithCancel(parent)
-	p := &resourcePool{ready: make(chan preparedResource, size), refill: make(chan struct{}, size), done: make(chan struct{}), cancel: cancel, remove: remove}
+	p := &resourcePool{ready: make(chan preparedResource, size), refill: make(chan struct{}, size), cancel: cancel, remove: remove}
 	for range size {
 		p.refill <- struct{}{}
 	}
-	go func() {
-		defer close(p.done)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-p.refill:
-			}
-			retry := 5 * time.Second
-			for ctx.Err() == nil {
-				start := time.Now()
-				item, err := s.lockFreshID(ctx)
-				if err == nil {
-					err = prepare(ctx, item.id)
-					if err == nil {
-						p.stats.Refilled(start)
-						p.ready <- item
-						break
-					}
-					err = errors.Join(err, item.lock.Unlock(context.WithoutCancel(ctx)))
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				p.stats.Failures.Add(1)
-				slog.WarnContext(ctx, "sandbox resource pool refill failed", "pool", kind, "error", err)
+	// Each token corresponds to one vacant slot, including in-flight work.
+	for range min(size, max(1, workers)) {
+		p.workers.Add(1)
+		go func() {
+			defer p.workers.Done()
+			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(retry):
-					retry = min(2*retry, 5*time.Minute)
+				case <-p.refill:
+				}
+				retry := 5 * time.Second
+				for ctx.Err() == nil {
+					start := time.Now()
+					item, err := s.lockFreshID(ctx)
+					if err == nil {
+						err = prepare(ctx, item.id)
+						if err == nil {
+							p.stats.Refilled(start)
+							p.ready <- item
+							break
+						}
+						err = errors.Join(err, item.lock.Unlock(context.WithoutCancel(ctx)))
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					p.stats.Failures.Add(1)
+					slog.WarnContext(ctx, "sandbox resource pool refill failed", "pool", kind, "error", err)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(retry):
+						retry = min(2*retry, 5*time.Minute)
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 	return p
 }
 
@@ -144,7 +148,7 @@ func (p *resourcePool) close() error {
 	}
 	p.once.Do(func() {
 		p.cancel()
-		<-p.done
+		p.workers.Wait()
 		close(p.ready)
 		for item := range p.ready {
 			ctx := context.Background()

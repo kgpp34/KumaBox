@@ -63,7 +63,7 @@ func (g *goldenPool) activate(capture types.Snapshot) *resourcePool {
 	}
 	source := capture.ID
 	g.source = source
-	g.pool = g.app.lifecycle.newPool(g.lifetime, "golden", g.capacity, func(ctx context.Context, id types.SandboxID) error {
+	g.pool = g.app.lifecycle.newPool(g.lifetime, "golden", g.capacity, g.app.configuration.PoolRefillWorkers, func(ctx context.Context, id types.SandboxID) error {
 		if err := g.prepare(ctx, source, id); err != nil {
 			return errors.Join(err, g.app.disks.Remove(context.WithoutCancel(ctx), id))
 		}

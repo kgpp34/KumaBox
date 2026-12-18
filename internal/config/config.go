@@ -23,6 +23,8 @@ const environmentPrefix = "KUMABOX"
 
 // Config is the validated application configuration shared by one command.
 type Config struct {
+	// PoolRefillWorkers limits concurrent preparations per disk, golden or cgroup pool.
+	PoolRefillWorkers int `mapstructure:"pool_refill_workers"`
 	// Timings emits detailed per-operation latency logs in the daemon.
 	Timings bool `mapstructure:"timings"`
 	// Client selects the local node endpoint; host policy is owned by the daemon.
@@ -278,7 +280,8 @@ type CloudHypervisor struct {
 // source supplies a value.
 func Default() Config {
 	return Config{
-		Paths: storage.DefaultRoots(),
+		PoolRefillWorkers: 1,
+		Paths:             storage.DefaultRoots(),
 		Images: Images{
 			EROFSBinary: "mkfs.erofs", Parallelism: min(4, max(1, runtime.NumCPU())),
 			LayerSize: 8 << 30, UnpackedSize: 16 << 30, BootSize: 512 << 20, ArchiveSize: 32 << 30,
@@ -327,6 +330,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Metadata.BusyTimeout <= 0 || c.Metadata.RetryLimit <= 0 {
 		return errors.New("metadata timeouts must be positive")
+	}
+	if c.PoolRefillWorkers < 1 || c.PoolRefillWorkers > 16 {
+		return errors.New("pool_refill_workers must be 1..16")
 	}
 	if n := c.Snapshots.GoldenPoolSize; n < 0 || n > 64 || (n > 0 && strings.TrimSpace(c.Snapshots.Golden) == "") {
 		return errors.New("snapshots.golden_pool_size must be 0..64 and requires snapshots.golden when enabled")
@@ -446,9 +452,10 @@ func NewLoader() *Loader {
 	resolver.AutomaticEnv()
 	defaults := Default()
 	for key, value := range map[string]any{
-		"timings":       defaults.Timings,
-		"client.socket": "",
-		"paths.data":    defaults.Paths.Data, "paths.run": defaults.Paths.Run, "paths.log": defaults.Paths.Log,
+		"timings":             defaults.Timings,
+		"pool_refill_workers": defaults.PoolRefillWorkers,
+		"client.socket":       "",
+		"paths.data":          defaults.Paths.Data, "paths.run": defaults.Paths.Run, "paths.log": defaults.Paths.Log,
 		"images.erofs_binary": defaults.Images.EROFSBinary, "images.parallelism": defaults.Images.Parallelism,
 		"images.layer_size": defaults.Images.LayerSize, "images.unpacked_size": defaults.Images.UnpackedSize,
 		"images.boot_size": defaults.Images.BootSize, "images.archive_size": defaults.Images.ArchiveSize,
