@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Fixed guest identities are private to one TAP. Translation happens before
 // host routing/conntrack on ingress, and after reverse NAT on TAP egress.
 // Optional per-sandbox L3/L4 egress policies are evaluated via a shared
@@ -218,4 +218,4 @@ static __always_inline int packet(struct __sk_buff *skb, int outgoing)
 
 SEC("tc/ingress") int from_guest(struct __sk_buff *skb) { return packet(skb, 1); }
 SEC("tc/egress") int to_guest(struct __sk_buff *skb) { return packet(skb, 0); }
-char LICENSE[] SEC("license") = "MIT";
+char LICENSE[] SEC("license") = "LicenseRef-MITNC-1.0";

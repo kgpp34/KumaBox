@@ -33,7 +33,7 @@
 <text x="48" y="58" font-size="26" fill="#E8EEF5" font-weight="700" text-anchor="start" >What you run on one host to get one kernel per task</text>
 <text x="48" y="88" font-size="16" fill="#98AABF" font-weight="400" text-anchor="start" >Taller stacks buy multi-tenant APIs, scheduling and dashboards. KumaBox keeps only what a single host needs.</text>
 <text x="48" y="146" font-size="19" fill="#F5B83D" font-weight="700" text-anchor="start" >KumaBox</text>
-<text x="392" y="146" font-size="13" fill="#98AABF" font-weight="400" text-anchor="end" >MIT, Go</text>
+<text x="392" y="146" font-size="13" fill="#98AABF" font-weight="400" text-anchor="end" >MITNC-1.0, Go</text>
 <line x1="48" y1="158" x2="392" y2="158" stroke="#34485F"/>
 <rect x="48" y="504" width="344" height="44" rx="9" fill="#243449" stroke="#34485F" stroke-width="1.1" />
 <text x="64" y="532" font-size="14" fill="#E8EEF5" font-weight="400" text-anchor="start" >Linux + KVM, amd64 or arm64</text>

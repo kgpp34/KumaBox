@@ -32,7 +32,7 @@ s += t(940, 410, "$ kumabox clone base --name fresh-N", 14, MUTED, 400, "middle"
 
 # chips
 cx = 60; cy = 384
-for label in ["Own kernel per sandbox", "Zero resident daemons", "OCI images", "Running snapshots", "amd64 + arm64", "MIT"]:
+for label in ["Own kernel per sandbox", "Zero resident daemons", "OCI images", "Running snapshots", "amd64 + arm64", "MITNC-1.0"]:
     p, w = pill(cx, cy, label, size=13, h=28, pad=12, cw=7.2)
     if cx + w > 790:
         break

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Linux calls used by PID 1. Mounts and handoff never invoke a shell.
 
 use std::ffi::CString;

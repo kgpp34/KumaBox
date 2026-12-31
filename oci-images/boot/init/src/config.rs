@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Parse the existing overlay-v1 kernel arguments before any disk is mounted.
 
 use std::collections::HashSet;

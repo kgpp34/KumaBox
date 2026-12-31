@@ -8,7 +8,7 @@
 
 **Git 让代码可以分支。KumaBox 让运行中的机器也可以分支。**
 
-[KumaBox](https://github.com/kgpp34/KumaBox) 是一个面向 AI Agent 的开源 Linux microVM 运行时，采用 MIT 许可证。它把 KVM 硬件虚拟化、快照克隆和 Agent 执行接口放在同一台宿主机上，适合构建编程助手、自动化评测系统和需要并行探索的智能体应用。
+[KumaBox](https://github.com/kgpp34/KumaBox) 是一个面向 AI Agent 的 Linux microVM 运行时，采用 [MITNC-1.0 许可证](LICENSE)。它把 KVM 硬件虚拟化、快照克隆和 Agent 执行接口放在同一台宿主机上，适合构建编程助手、自动化评测系统和需要并行探索的智能体应用。
 
 ## 从克隆请求到第一条命令，约 62 毫秒
 

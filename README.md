@@ -6,7 +6,7 @@
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center">
   <a href="https://github.com/kgpp34/KumaBox/actions/workflows/ci.yml"><img src="https://github.com/kgpp34/KumaBox/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red.svg" alt="MIT + NO CLAUDE (MITNC-1.0)"></a>
 </p>
 
 KumaBox runs agent workloads in KVM-isolated microVMs backed by Cloud Hypervisor.
@@ -221,4 +221,4 @@ local HTTP/2 Unix-socket RPC (`/rpc/v1/`). Reference client libraries remain in
 
 ## License
 
-[MIT](LICENSE)
+KumaBox is distributed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and other defined parties. Section 2(c) preserves independent users’ choice of tools for their own non-Anthropic purposes.

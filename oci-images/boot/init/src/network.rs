@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Configure static guest links directly through rtnetlink before agent ready.
 //! The host owns TAP/eBPF translation; guest identity stays template-local.
 

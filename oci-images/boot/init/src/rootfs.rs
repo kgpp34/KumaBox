@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Filesystem contract shared by native boot and unprivileged regression tests.
 
 use std::collections::HashMap;

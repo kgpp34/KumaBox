@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! PID 1 owns agent supervision and adopted orphans, never the agent's children.
 //!
 //! agent alive -> reap adopted orphans

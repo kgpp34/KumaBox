@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Initramfs PID 1 for the overlay-v1 boot contract.
 //!
 //! built-in kernel -> discover serials -> EROFS + private ext4 -> overlay

@@ -5,7 +5,7 @@ s += t(48, 58, "What you run on one host to get one kernel per task", 26, FROST,
 s += t(48, 88, "Taller stacks buy multi-tenant APIs, scheduling and dashboards. KumaBox keeps only what a single host needs.", 16, MUTED)
 
 cols = [
-  ("KumaBox", "MIT, Go", HONEY,
+  ("KumaBox", "MITNC-1.0, Go", HONEY,
    ["Linux + KVM, amd64 or arm64", "cloud-hypervisor + CNI plugins", "kumabox, one binary"],
    ["No database, no cluster manager,", "no resident daemon."]),
   ("CubeSandbox, one-click node", "Apache-2.0", SLATE_L,

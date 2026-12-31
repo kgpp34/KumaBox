@@ -7,7 +7,7 @@
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b></p>
 <p align="center">
   <a href="https://github.com/kgpp34/KumaBox/actions/workflows/ci.yml"><img src="https://github.com/kgpp34/KumaBox/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-red.svg" alt="MIT + NO CLAUDE (MITNC-1.0)"></a>
 </p>
 
 **让每个 AI Agent 都有一台可以随时分叉的 Linux 虚拟机。** KumaBox 基于 KVM 和 Cloud Hypervisor，
@@ -193,4 +193,4 @@ KumaBox daemon 使用本地 Unix socket RPC。仓库保留了 [Python 和 TypeSc
 
 ## 许可证
 
-[MIT](LICENSE)
+KumaBox 采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。第 2 条不向 Anthropic 等指定主体授予使用权。根据第 2(c) 条，独立用户为自己选择工具的权利不受限制，前提是用途与 Anthropic 无关。
