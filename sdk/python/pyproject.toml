@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "kumabox"
 version = "0.1.0"
 description = "Python client for the KumaBox sandbox API"
 requires-python = ">=3.10"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 include = ["kumabox*"]

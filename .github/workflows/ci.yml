@@ -79,6 +79,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Verify SDK licenses
+        run: |
+          cmp LICENSE sdk/python/LICENSE
+          cmp LICENSE sdk/typescript/LICENSE
+
       - name: Test KumaBox Python SDK
         run: PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -v
 
