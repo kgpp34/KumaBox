@@ -37,6 +37,7 @@ LABEL io.kumabox.boot.profile="overlay-v1" \
       org.opencontainers.image.source="https://github.com/kgpp34/KumaBox"
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=boot /boot/ /boot/
+COPY LICENSE /usr/share/licenses/kumabox/LICENSE
 COPY --from=agent-builder /out/kumabox-agent /usr/local/bin/kumabox-agent
 COPY --from=boot /boot/kumabox-init /usr/local/sbin/kumabox-init
 RUN set -eu; \

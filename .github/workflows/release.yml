@@ -65,8 +65,9 @@ jobs:
         run: |
           cd dist/release
           sha256sum -c SHA256SUMS
-          test "$(tar -tzf "kumabox_${GITHUB_REF_NAME}_linux_amd64.tar.gz" | sort)" = "$(printf 'kumabox\nkumabox-check')"
+          test "$(tar -tzf "kumabox_${GITHUB_REF_NAME}_linux_amd64.tar.gz" | LC_ALL=C sort)" = "$(printf 'LICENSE\nkumabox\nkumabox-check\nkumabox.service')"
           tar -xzf "kumabox_${GITHUB_REF_NAME}_linux_amd64.tar.gz"
+          cmp LICENSE ../../LICENSE
           ./kumabox version --json | jq -e --arg version "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" \
             '.version == $version and .commit == $commit'
       - uses: actions/upload-artifact@v4

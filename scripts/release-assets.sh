@@ -39,7 +39,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath \
     -o "$tmp_dir/kumabox" ./cmd/kumabox
 install -m 0755 scripts/kumabox-check.sh "$tmp_dir/kumabox-check"
 install -m 0644 packaging/systemd/kumabox.service "$tmp_dir/kumabox.service"
-LC_ALL=C tar -C "$tmp_dir" -czf "$output_dir/$archive" kumabox kumabox-check kumabox.service
+install -m 0644 LICENSE "$tmp_dir/LICENSE"
+LC_ALL=C tar -C "$tmp_dir" -czf "$output_dir/$archive" LICENSE kumabox kumabox-check kumabox.service
 
 if command -v sha256sum >/dev/null 2>&1; then
     (cd "$output_dir" && sha256sum "$archive" > SHA256SUMS)
