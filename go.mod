@@ -1,13 +1,13 @@
 module github.com/kumabox/kumabox
 
-go 1.24.4
+go 1.25
 
 require (
 	github.com/cilium/ebpf v0.17.3
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gofrs/flock v0.13.0
 	github.com/google/go-containerregistry v0.20.6
-	github.com/klauspost/compress v1.18.0
+	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-isatty v0.0.20
 	github.com/mdlayher/vsock v1.2.1
 	github.com/moby/term v0.5.2
